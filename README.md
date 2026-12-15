@@ -150,6 +150,11 @@ ntfy round trip. Do not use it as your installed copy.
 
 Swift 5 language mode; strict concurrency checking is not enabled yet.
 
+## Contributing and AI agents
+
+Start with [AGENTS.md](AGENTS.md): commands, code layout, the security rules a change must keep,
+and how to add a trigger. `CLAUDE.md` and `llms.txt` point agents to the same place.
+
 ## License
 
 MIT. See [LICENSE](LICENSE).

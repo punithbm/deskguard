@@ -1,0 +1,19 @@
+# DeskGuard
+
+> macOS menu bar app (Swift) that watches the webcam while you are away. When someone sits down,
+> stares at the Mac, types, or covers or unplugs the camera, it sends your phone an alert with a
+> photo (ntfy), covers the screens with a Touch ID / password check, and locks the Mac if that fails.
+
+## Docs
+- [README](README.md): what it does, install, alerts, security model
+- [AGENTS.md](AGENTS.md): layout, commands, rules that must not break, how to change things
+
+## Code
+- [GuardCore.swift](Sources/DeskGuard/GuardCore.swift): pure state machine (start here)
+- [AppDelegate.swift](Sources/DeskGuard/AppDelegate.swift): wires actions to camera, lock, alerts, UI
+- [CameraMonitor.swift](Sources/DeskGuard/CameraMonitor.swift): Vision person / seated / covered detection
+- [Verification.swift](Sources/DeskGuard/Verification.swift): screen cover and Touch ID prompt
+- [Tests/main.swift](Tests/main.swift): scenario tests (`./test.sh`)
+
+## Build
+- `./test.sh`, `./build.sh install`, `./release.sh` (bash, Xcode Command Line Tools, macOS 14+)
