@@ -422,5 +422,49 @@ scenario("app defaults: 15 s to verify, arm after 1 min idle") {
     check(GuardConfig().lockedGraceSeconds == 15 && GuardConfig().idleSeconds == 60, "defaults")
 }
 
+func withAlternates(_ n: Int) -> GuardConfig { var c = testConfig(); c.alternateCameras = n; return c }
+
+scenario("camera covered, another camera sees clearly: switch and keep watching") {
+    var (g, t) = watchingCore()
+    let (a1, t1) = feed(&g, dark, count: 11, from: t, config: withAlternates(1))
+    check(a1 == [.switchCamera] && g.mode == .watching, "switch: \(a1)")
+    let (a2, t2) = feed(&g, empty, count: 1, from: t1, config: withAlternates(0))
+    check(a2 == [.alert(.cameraSwitched)] && g.switchingSince == nil, "clear view: \(a2)")
+    let (a3, _) = feed(&g, person, count: 8, from: t2, config: withAlternates(0))
+    check(a3 == started(.personSat), "new camera still catches someone sitting: \(a3)")
+}
+
+scenario("camera covered, the other camera is covered too: alert, verify, lock") {
+    var (g, t) = watchingCore()
+    (_, t) = feed(&g, dark, count: 11, from: t, config: withAlternates(1))
+    let (a, _) = feed(&g, dark, count: 11, from: t, config: withAlternates(0))
+    check(a == started(.cameraCovered), "got \(a)")
+}
+
+scenario("camera covered, the other camera shows nothing within 7 s: alert") {
+    var (g, t) = watchingCore()
+    (_, t) = feed(&g, dark, count: 11, from: t, config: withAlternates(1))
+    check(g.tick(idle: 50, now: t.addingTimeInterval(5), config: withAlternates(0)).isEmpty, "still waiting")
+    let a = g.tick(idle: 50, now: t.addingTimeInterval(7.5), config: withAlternates(0))
+    check(a == started(.cameraCovered), "got \(a)")
+}
+
+scenario("covered with two spare cameras: tries both before alerting") {
+    var (g, t) = watchingCore()
+    var a: [GuardAction] = []
+    (a, t) = feed(&g, dark, count: 11, from: t, config: withAlternates(2))
+    check(a == [.switchCamera], "first switch: \(a)")
+    (a, t) = feed(&g, dark, count: 11, from: t, config: withAlternates(1))
+    check(a == [.switchCamera], "second switch: \(a)")
+    (a, t) = feed(&g, dark, count: 11, from: t, config: withAlternates(0))
+    check(a == started(.cameraCovered), "then alert: \(a)")
+}
+
+scenario("no spare camera: covered alerts as before") {
+    var (g, t) = watchingCore()
+    let (a, _) = feed(&g, dark, count: 11, from: t, config: withAlternates(0))
+    check(a == started(.cameraCovered), "got \(a)")
+}
+
 print("\n\(passed) checks passed, \(failures) failed")
 exit(failures == 0 ? 0 : 1)

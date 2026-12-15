@@ -34,7 +34,8 @@ stateDiagram-v2
     Disarmed --> WaitingForLeave: Arm now / idle 2 min
     WaitingForLeave --> Disarmed: input (idle-armed only)
     WaitingForLeave --> Watching: nobody in frame for 3 s
-    Watching --> Verifying: seated 2 s / staring 8 s / camera covered 3 s / unplugged / keyboard (alert sent)
+    Watching --> Watching: camera covered 3 s, another camera sees clearly (switches, note sent)
+    Watching --> Verifying: seated 2 s / staring 8 s / every camera covered / unplugged / keyboard (alert sent)
     Verifying --> Disarmed: Touch ID or password ("verified" sent)
     Verifying --> Locked: cancel, failure, another app opened, or 15 s ("not verified" sent)
     Locked --> Disarmed: unlock (follow-up sent)
@@ -113,7 +114,8 @@ was you" is silent.
 | Someone standing and staring | Facing the Mac from nearby for 8 s (70% of frames): same alert and check |
 | People walking past | Ignored: side-on, at the frame edge, across the room, or facing it only briefly |
 | Typing out of camera view | Any keyboard or trackpad input while watching locks |
-| Camera covered or unplugged | Locks and alerts; covered at arming time sends a warning |
+| Camera covered | Switches to another connected camera (never the iPhone) and keeps watching, with a photo from it; if every camera is covered or shows nothing within 7 s: alert, verify, lock |
+| Camera unplugged | Alert, verify, lock; covered at arming time sends a warning |
 | Quitting DeskGuard while armed | Sends an alert (and any pending one) before exiting |
 | Lock call fails | Verified after 2 s, falls back to display sleep; the alert was already sent |
 | Using the Mac during the 15 s check | Cover on every display above other apps' always-on-top windows; app switching, Force Quit, logout, Dock and menu bar disabled; any other app coming forward, or quitting DeskGuard, locks at once |
@@ -149,6 +151,20 @@ ntfy round trip. Do not use it as your installed copy.
 | `System.swift`, `EventLog.swift` | Lock, idle time, sleep assertion, log |
 
 Swift 5 language mode; strict concurrency checking is not enabled yet.
+
+## Battery
+
+The camera is on only while armed (you are away, or the screen is locked with lock-screen
+watching on). While it is on:
+
+- The camera sensor runs at 5 frames a second instead of 30.
+- Frames are analysed once a second when nothing is in view, 3 a second when someone is.
+- Face detection runs on the Neural Engine; body detection only runs when no face is found.
+- Measured: about 8% of one CPU core while analysing 3 frames a second.
+
+The Mac is kept from idle sleep while armed, so alerts can still go out; the display still
+turns off. That, plus the camera itself, is most of the battery cost. Disarmed, DeskGuard uses
+no camera and next to no CPU. To save battery on the go, turn off auto-arm and arm by hand.
 
 ## Contributing and AI agents
 

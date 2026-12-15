@@ -24,10 +24,14 @@ struct GuardConfig {
     var inputTriggers = true
     var detectBlockedCamera = true
     var cameraAuthorized = true
+    /// Other cameras (not the iPhone) not yet tried in this arming; covering one switches to the next.
+    var alternateCameras = 0
 }
 
 enum AlertKind: Equatable {
     case personSat, personLingering, cameraCovered, keyboardUsed, cameraLost
+    /// The camera was covered and DeskGuard moved to another one with a clear view.
+    case cameraSwitched
     case personAtLockScreen, coveredWhileLocked
     /// Covered while arming: it cannot see you leave, so it cannot protect you. Alert only, no lock.
     case coveredWhileArming
@@ -40,14 +44,14 @@ enum AlertKind: Equatable {
         switch self {
         case .notVerified, .unlockedAfterAlert: return 5       // nobody proved it was you
         case .verified: return 1                               // all clear: silent
-        case .coveredWhileArming: return 3
+        case .coveredWhileArming, .cameraSwitched: return 3
         default: return 4                                      // someone is there: check it
         }
     }
 
     var withPhoto: Bool {
         switch self {
-        case .personSat, .personLingering, .keyboardUsed, .personAtLockScreen, .notVerified: return true
+        case .personSat, .personLingering, .keyboardUsed, .personAtLockScreen, .notVerified, .cameraSwitched: return true
         case .cameraCovered, .cameraLost, .coveredWhileLocked, .coveredWhileArming,
              .unlockedAfterAlert, .verified: return false
         }
@@ -57,6 +61,8 @@ enum AlertKind: Equatable {
 enum GuardAction: Equatable {
     case startCamera, stopCamera, lockScreen
     case alert(AlertKind)
+    /// Restart capture on the next untried camera.
+    case switchCamera
     /// Cover the screens and ask for Touch ID / password; ends with verified() or verificationFailed().
     case startVerification, endVerification
     /// "The owner has been alerted. Verify within N seconds or this Mac will lock."
@@ -92,6 +98,8 @@ struct GuardCore {
     private var lastIdle: TimeInterval?
     /// When verification started; it fails after the grace period.
     private(set) var verifyStarted: Date?
+    /// Set while trying another camera after the current one was covered.
+    private(set) var switchingSince: Date?
     /// Input was seen at the lock screen; keeps the person timer running when the camera sees no one.
     private var lockedInputSeen = false
     /// One "covered while arming" alert per arming.
@@ -105,6 +113,8 @@ struct GuardCore {
     static let coveredSeconds: Double = 3
     static let lockedCoveredSeconds: Double = 5
     static let armingCoveredSeconds: Double = 10
+    /// How long a newly selected camera has to show a clear picture.
+    static let switchSettleSeconds: Double = 7
     static let lockedPersonCooldown: Double = 120
     static let lockedCoveredCooldown: Double = 300
 
@@ -157,6 +167,7 @@ struct GuardCore {
 
     private mutating func resetDetection() {
         resetSeated()
+        switchingSince = nil
         noPersonSince = nil
         blockedSince = nil
         seenClearFrame = false
@@ -183,6 +194,10 @@ struct GuardCore {
         if mode == .verifying, let started = verifyStarted,
            now.timeIntervalSince(started) >= config.lockedGraceSeconds {
             return verificationFailed()   // nobody proved it was them in time
+        }
+        if mode == .watching, !screenLocked, let since = switchingSince,
+           now.timeIntervalSince(since) >= Self.switchSettleSeconds {
+            return nextCameraOrAlarm(now: now, config: config)   // new camera never showed a clear view
         }
         if screenLocked {
             // Someone typing a password or moving the mouse at the lock screen counts as a
@@ -251,6 +266,19 @@ struct GuardCore {
                 }
             }
         case .watching:
+            if switchingSince != nil {
+                // Trying another camera: a clear picture means it can watch; covered too means move on.
+                if !s.blocked {
+                    switchingSince = nil
+                    blockedSince = nil
+                    return [.alert(.cameraSwitched)]
+                }
+                if blockedSince == nil { blockedSince = now }
+                if now.timeIntervalSince(blockedSince!) >= Self.coveredSeconds {
+                    return nextCameraOrAlarm(now: now, config: config)
+                }
+                return []
+            }
             if s.seated {
                 if seatedSince == nil { seatedSince = now }
                 seatedMisses = 0
@@ -282,7 +310,7 @@ struct GuardCore {
             if covered {
                 if blockedSince == nil { blockedSince = now }
                 if now.timeIntervalSince(blockedSince!) >= Self.coveredSeconds {
-                    return triggerAlarm(.cameraCovered, now: now)
+                    return nextCameraOrAlarm(now: now, config: config)
                 }
             } else {
                 blockedSince = nil
@@ -331,6 +359,19 @@ struct GuardCore {
         lastLockedPersonAlert = now   // the lock-screen alerts would repeat this one
         lastBlockedAlert = now
         return [.alert(kind), .startVerification, .speakVerifyNotice]
+    }
+
+    /// Covered camera: switch to another one if any is left, otherwise alert and verify.
+    private mutating func nextCameraOrAlarm(now: Date, config: GuardConfig) -> [GuardAction] {
+        guard config.alternateCameras > 0 else {
+            switchingSince = nil
+            return triggerAlarm(.cameraCovered, now: now)
+        }
+        blockedSince = nil
+        seenClearFrame = false
+        resetSeated()
+        switchingSince = now
+        return [.switchCamera]
     }
 
     // MARK: Verification

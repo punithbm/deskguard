@@ -53,6 +53,12 @@ disarmed -> waitingForLeave -> watching -> verifying -> (verified) disarmed
 
 Triggers while `watching`: seated 2 s, staring 8 s (70% of frames), camera covered 3 s, camera
 lost, any keyboard or trackpad input. Each sends the alert first, then starts verification.
+A covered camera first switches to another untried camera (`.switchCamera`, never the iPhone);
+only when none is left, or the new one shows nothing within 7 s, does it alert.
+
+Battery: keep the camera off unless armed, the sensor at 5 fps, analysis at 1 fps when the scene
+is empty (3 fps otherwise), and avoid per-frame work on the main thread (`config` is read on every
+frame and tick, so nothing slow belongs in it).
 
 ## Rules that must not break
 

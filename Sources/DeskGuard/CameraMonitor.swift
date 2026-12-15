@@ -111,14 +111,31 @@ final class CameraMonitor: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
             if session.canAddOutput(out) { session.addOutput(out); output = out }
         }
         session.commitConfiguration()
+        Self.limitFrameRate(device)
         let name = device.localizedName, id = device.uniqueID
         DispatchQueue.main.async { self.deviceName = name; self.deviceID = id }
         return currentInput != nil
     }
 
+    /// Set on the capture queue: whether the last analysed frame showed anything.
+    private var sceneActive = true
+
+    /// Run the sensor at about 5 fps instead of 30: fewer frames to capture, convert and drop.
+    private static func limitFrameRate(_ device: AVCaptureDevice) {
+        let want = CMTime(value: 1, timescale: 5)
+        guard let range = device.activeFormat.videoSupportedFrameRateRanges
+                .first(where: { $0.minFrameRate <= 5 && $0.maxFrameRate >= 5 }),
+              range.minFrameDuration <= want, (try? device.lockForConfiguration()) != nil else { return }
+        device.activeVideoMinFrameDuration = want
+        device.activeVideoMaxFrameDuration = want
+        device.unlockForConfiguration()
+    }
+
     func captureOutput(_ output: AVCaptureOutput, didOutput sampleBuffer: CMSampleBuffer, from connection: AVCaptureConnection) {
         let now = Date()
-        guard now.timeIntervalSince(lastProcessed) >= 0.33,
+        // 3 frames a second while something is in view, 1 a second when the scene is empty:
+        // most of the time away nothing is there, and Vision is the main CPU cost.
+        guard now.timeIntervalSince(lastProcessed) >= (sceneActive ? 0.33 : 1.0),
               let pb = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
         lastProcessed = now
         latestBuffer = pb
@@ -131,6 +148,7 @@ final class CameraMonitor: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
         DispatchQueue.main.async { CameraMonitor.debugStats.append((st.mean, st.regionSpread)) }
         #endif
         let sample = Self.analyse(pb).sample
+        sceneActive = sample.person || sample.looking || sample.seated || sample.blocked
         DispatchQueue.main.async { self.onSample?(sample) }
     }
 
@@ -144,14 +162,20 @@ final class CameraMonitor: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
 
         let faces = VNDetectFaceRectanglesRequest()
         faces.revision = VNDetectFaceRectanglesRequestRevision3   // reports head yaw
-        let bodies = VNDetectHumanRectanglesRequest()
-        bodies.upperBodyOnly = true
-        try? VNImageRequestHandler(cvPixelBuffer: pb, orientation: .up).perform([faces, bodies])
+        let handler = VNImageRequestHandler(cvPixelBuffer: pb, orientation: .up)
+        try? handler.perform([faces])
 
         // Size filters keep people walking past in the background from counting.
         let faceBoxes = (faces.results ?? []).map(\.boundingBox)
         let closeFace = faceBoxes.contains { $0.width > 0.10 }
-        let closeBody = (bodies.results ?? []).contains { $0.confidence > 0.6 && $0.boundingBox.height > 0.35 }
+        // Body detection (someone with their face hidden) only when no close face was found.
+        var closeBody = false
+        if !closeFace {
+            let bodies = VNDetectHumanRectanglesRequest()
+            bodies.upperBodyOnly = true
+            try? handler.perform([bodies])
+            closeBody = (bodies.results ?? []).contains { $0.confidence > 0.6 && $0.boundingBox.height > 0.35 }
+        }
         let faceArea = faceBoxes.map { Double($0.width * $0.height) }.max() ?? 0
         // Seated: close, roughly centred, and facing the screen (a 3/4 view counts, a profile
         // does not). Someone walking past is usually at the edge, side-on, or too brief.
@@ -180,9 +204,9 @@ final class CameraMonitor: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
         let cols = 16, rows = 12
         var regionSum = [Double](repeating: 0, count: cols * rows)
         var regionN = [Double](repeating: 0, count: cols * rows)
-        for y in Swift.stride(from: 0, to: h, by: 4) {
+        for y in Swift.stride(from: 0, to: h, by: 8) {
             let r = min(rows - 1, y * rows / h)
-            for x in Swift.stride(from: 0, to: w, by: 4) {
+            for x in Swift.stride(from: 0, to: w, by: 8) {
                 let c = min(cols - 1, x * cols / w)
                 regionSum[r * cols + c] += Double(px[y * stride + x])
                 regionN[r * cols + c] += 1

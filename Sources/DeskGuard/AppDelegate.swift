@@ -19,6 +19,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var timer: Timer?
     private var lastAlertStatus = "No alerts sent yet"
     private let verification = VerificationController()
+    /// Cameras used or tried since arming; covering one moves to a camera not in this set.
+    private var triedCameraIDs: Set<String> = [] { didSet { refreshSpareCameras() } }
+    /// Cached: the config is read on every frame and tick, and camera discovery is not free.
+    private var spareCameraCount = 0
+    private func refreshSpareCameras() { spareCameraCount = untriedCameras().count }
     private var cancellables: Set<AnyCancellable> = []
     private var lastCameraRestart = Date.distantPast
     private var choosingCamera = false
@@ -31,7 +36,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             lockedGraceSeconds: Double(settings.lockedGraceSeconds),
             inputTriggers: settings.inputTriggers,
             detectBlockedCamera: settings.detectBlockedCamera,
-            cameraAuthorized: CameraMonitor.authorized)
+            cameraAuthorized: CameraMonitor.authorized,
+            alternateCameras: spareCameraCount)
     }
 
     // MARK: Lifecycle
@@ -64,10 +70,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         NSWorkspace.shared.notificationCenter.addObserver(
             self, selector: #selector(systemDidWake), name: NSWorkspace.didWakeNotification, object: nil)
 
+        for name in [AVCaptureDevice.wasConnectedNotification, AVCaptureDevice.wasDisconnectedNotification] {
+            NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                self?.refreshSpareCameras()
+            }
+        }
+        refreshSpareCameras()
         timer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
             guard let self else { return }
             self.perform(self.core.tick(idle: System.idleSeconds(), now: Date(), config: self.config))
         }
+        timer?.tolerance = 0.1   // lets macOS batch wake-ups
 
         // Settings window toggles must reach the core too, not only the menu items.
         settings.$watchWhenLocked.dropFirst().receive(on: RunLoop.main).sink { [weak self] _ in
@@ -84,6 +97,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             switch a {
             case .startCamera:
                 camera.preferredDeviceID = effectiveCameraID()
+                triedCameraIDs = []
+                if let id = Cameras.resolve(preferredID: camera.preferredDeviceID)?.uniqueID { triedCameraIDs.insert(id) }
                 camera.start()
                 SleepGuard.hold()      // stay awake (network up) while watching
             case .stopCamera:
@@ -92,6 +107,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             case .lockScreen:
                 System.lockScreen()
                 verifyLocked()
+            case .switchCamera:
+                if let next = untriedCameras().first {
+                    EventLog.write("camera covered; switching to \(next.localizedName)")
+                    triedCameraIDs.insert(next.uniqueID)
+                    camera.stop()
+                    camera.preferredDeviceID = next.uniqueID
+                    camera.start()
+                }
             case .startVerification:
                 verification.start(seconds: settings.lockedGraceSeconds)
             case .endVerification:
@@ -120,6 +143,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         case .cameraCovered: (title, message) = ("Camera was covered", "\(host): asking for verification. It locks if it fails.")
         case .keyboardUsed: (title, message) = ("Keyboard or trackpad used at your Mac", "\(host): asking them to verify. It locks if they can't.")
         case .verified: (title, message) = ("Verified: it was you", "\(host): Touch ID or password confirmed. All clear.")
+        case .cameraSwitched:
+            (title, message) = ("Camera was covered", "\(host) switched to \(camera.deviceName.isEmpty ? "another camera" : camera.deviceName) and is still watching.")
         case .notVerified: (title, message) = ("Not verified: Mac locked", "\(host) was locked because nobody verified as the owner.")
         case .coveredWhileArming:
             (title, message) = ("DeskGuard cannot see",
@@ -187,6 +212,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     // MARK: Camera choice
+
+    /// Connected cameras (never the iPhone) not yet used since arming.
+    private func untriedCameras() -> [AVCaptureDevice] {
+        Cameras.candidates().filter { !triedCameraIDs.contains($0.uniqueID) }
+    }
 
     /// Picked camera, else the probe's choice, else nil (built-in, then external).
     private func effectiveCameraID() -> String? {
