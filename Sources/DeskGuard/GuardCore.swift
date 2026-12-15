@@ -18,9 +18,9 @@ struct FrameSample: Equatable {
 
 struct GuardConfig {
     var autoArmOnIdle = true
-    var idleSeconds: Double = 120
+    var idleSeconds: Double = 60
     var watchWhenLocked = true
-    var lockedGraceSeconds: Double = 10
+    var lockedGraceSeconds: Double = 15
     var inputTriggers = true
     var detectBlockedCamera = true
     var cameraAuthorized = true
@@ -34,6 +34,16 @@ enum AlertKind: Equatable {
     case unlockedAfterAlert
     /// Follow-ups to an intrusion alert: the owner proved it was them, or nobody did and it locked.
     case verified, notVerified
+
+    /// Fewer loud pushes means the important ones still get noticed.
+    var priority: Int {
+        switch self {
+        case .notVerified, .unlockedAfterAlert: return 5       // nobody proved it was you
+        case .verified: return 1                               // all clear: silent
+        case .coveredWhileArming: return 3
+        default: return 4                                      // someone is there: check it
+        }
+    }
 
     var withPhoto: Bool {
         switch self {

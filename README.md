@@ -3,7 +3,7 @@
 A macOS menu bar app that watches your desk while you are away. If someone sits down at your
 Mac, covers the camera, unplugs it, or touches the keyboard, DeskGuard sends you a push
 notification with their photo straight away and asks them to verify with Touch ID or the
-password. If they can't within 10 seconds, it locks the Mac.
+password. If they can't within 15 seconds, it locks the Mac.
 
 <p align="center"><img src="Resources/icon/icon_1024.png" width="160" alt="DeskGuard icon"></p>
 
@@ -22,10 +22,11 @@ the login password or Apple Watch approval is the identity check.
    unplugs the camera). People walking past do not count.
 2. Your phone gets the alert with their photo **immediately**.
 3. Every screen is covered with "Verify it's you" and the system Touch ID / password prompt.
-   It says: "The owner has been alerted. Verify with Touch ID within 10 seconds, or this Mac
-   will lock." App switching, Force Quit, logout, the Dock and the menu bar are disabled.
+   It says: "The owner has been alerted. Verify with Touch ID within 15 seconds, or this Mac
+   will lock." App switching, Force Quit, logout, the Dock and the menu bar are disabled, and if
+   any other app comes to the front (Spotlight, a notification) it locks at once.
 4. Verified: the cover closes, DeskGuard disarms, and you get "Verified: it was you".
-5. "Lock now", failed attempts or 10 s without verifying: the Mac locks and you get
+5. "Lock now", failed attempts or 15 s without verifying: the Mac locks and you get
    "Not verified: Mac locked". If it is later unlocked, a follow-up says so.
 
 ```mermaid
@@ -35,13 +36,13 @@ stateDiagram-v2
     WaitingForLeave --> Watching: nobody in frame for 3 s
     Watching --> Verifying: seated 2 s / staring 8 s / camera covered 3 s / unplugged / keyboard (alert sent)
     Verifying --> Disarmed: Touch ID or password ("verified" sent)
-    Verifying --> Locked: cancel, failure or 10 s ("not verified" sent)
+    Verifying --> Locked: cancel, failure, another app opened, or 15 s ("not verified" sent)
     Locked --> Disarmed: unlock (follow-up sent)
 ```
 
 ## Arming
 
-- **Automatic:** after 2 minutes with no keyboard or trackpad input (1 to 30 minutes in Settings).
+- **Automatic:** after 1 minute with no keyboard or trackpad input (1 to 30 minutes in Settings).
   If you are still at the desk, for example reading, it sees you and keeps waiting.
 - **Lock screen:** lock with Ctrl+Cmd+Q when you leave. DeskGuard watches the lock screen and
   alerts if a person, or typing, stays there longer than the grace period.
@@ -100,6 +101,10 @@ server and an access token. A Slack incoming webhook can be added for text alert
 
 Failed sends wait for the network and retry for about 15 minutes.
 
+Alerts use ntfy priorities so the important ones stand out: "someone is at your Mac" is high
+(sound), "not verified, Mac locked" and "unlocked after an alert" are urgent, and "verified: it
+was you" is silent.
+
 ## Security model
 
 | Threat | Handling |
@@ -111,15 +116,16 @@ Failed sends wait for the network and retry for about 15 minutes.
 | Camera covered or unplugged | Locks and alerts; covered at arming time sends a warning |
 | Quitting DeskGuard while armed | Sends an alert (and any pending one) before exiting |
 | Lock call fails | Verified after 2 s, falls back to display sleep; the alert was already sent |
-| Using the Mac during the 10 s check | Full-screen cover on every display; app switching, Force Quit, logout, Dock and menu bar disabled |
+| Using the Mac during the 15 s check | Cover on every display above other apps' always-on-top windows; app switching, Force Quit, logout, Dock and menu bar disabled; any other app coming forward, or quitting DeskGuard, locks at once |
+| Lights turned off while away | Not treated as a covered camera: a dark room still has structure; a black frame with the display asleep is ignored |
 | Faked "screen unlocked" notification | Ignored unless the window server reports the session unlocked |
 | Other apps borrowing the camera permission | Hardened runtime blocks library injection; diagnostics are compiled out of normal builds |
 | Redirected alerts | Topic, token, server and Slack webhook are in the Keychain; redirects are refused; HTTPS only |
 
-Limits: during the verification window (10 s, adjustable) the session is unlocked behind the
+Limits: during the verification window (15 s, adjustable) the session is unlocked behind the
 cover; the cover blocks normal use but is not the lock screen. The first minutes after you walk away (before auto-arm) are unprotected unless you arm
-or lock. It detects a person, not you. Lights switched off while you are away can look like a
-covered camera. Software running as your user can still stop DeskGuard (for example `kill -9`);
+or lock. It detects a person, not you. In a very dark room the camera may not see a face at
+all; keyboard and trackpad use still trigger. Software running as your user can still stop DeskGuard (for example `kill -9`);
 it is a physical-access deterrent, not malware protection.
 
 ## Troubleshooting

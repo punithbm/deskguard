@@ -46,9 +46,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         camera.onSample = { [weak self] s in
             guard let self else { return }
+            var s = s
+            if s.blocked && System.displayAsleep() { s.blocked = false }   // dark room, screen off
             self.perform(self.core.sample(s, now: Date(), config: self.config))
         }
         camera.onError = { [weak self] msg in self?.cameraFailed(msg) }
+        verification.log = { EventLog.write($0) }
         verification.onResult = { [weak self] ok in
             guard let self else { return }
             EventLog.write(ok ? "verification passed" : "verification cancelled or failed")
@@ -133,7 +136,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                                 "\(host) was unlocked after a DeskGuard alert. If this was not you, act now.")
         }
         let send: (Data?) -> Void = { [weak self] jpeg in
-            Notifier.send(title: title, message: message, image: jpeg) { status in
+            Notifier.send(title: title, message: message, image: jpeg, priority: kind.priority) { status in
                 self?.lastAlertStatus = status
                 EventLog.write("alert \(kind) photo=\(jpeg != nil): \(status)")
             }
@@ -267,9 +270,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard [.watching, .verifying, .alarm].contains(core.mode) else { return .terminateNow }
         EventLog.write("quit while \(core.mode)")
+        // Quitting must never remove the cover and leave the Mac unlocked: lock first.
+        if core.mode == .verifying { perform(core.verificationFailed()) }
         let title = core.mode == .watching ? "DeskGuard was quit while armed" : "DeskGuard was quit during an alarm"
         Notifier.send(title: title, message: "\(System.hostName) is no longer protected.",
-                      image: nil) { status in
+                      image: nil, priority: 5) { status in
             EventLog.write("quit alert: \(status)")
             sender.reply(toApplicationShouldTerminate: true)
         }

@@ -33,6 +33,12 @@ enum System {
         run("/usr/bin/pmset", ["displaysleepnow"])
     }
 
+    /// True when the main display is off (display sleep). In a dark room the camera then sees
+    /// black with no light source, which must not be mistaken for a covered lens.
+    static func displayAsleep() -> Bool {
+        CGDisplayIsAsleep(CGMainDisplayID()) != 0
+    }
+
     static func speak(_ text: String) {
         run("/usr/bin/say", [text])
     }

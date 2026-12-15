@@ -14,6 +14,13 @@ final class VerificationController {
     private var context: LAContext?
     private var timer: Timer?
     private var active = false
+    private var activationObserver: NSObjectProtocol?
+    /// Optional log hook (EventLog in the app, the self-test log in diagnostics).
+    var log: (String) -> Void = { _ in }
+
+    /// Processes allowed to come to the front during the check: the system authentication UI.
+    private static let authUI = ["com.apple.LocalAuthentication", "com.apple.coreautha", "com.apple.SecurityAgent",
+                                 "com.apple.CoreAuthUI", "com.apple.AuthenticationServices"]
 
     var isActive: Bool { active }
 
@@ -28,7 +35,9 @@ final class VerificationController {
                                      .disableSessionTermination, .disableHideApplication]
         for screen in NSScreen.screens {
             let w = CoverWindow(contentRect: screen.frame, styleMask: .borderless, backing: .buffered, defer: false, screen: screen)
-            w.level = .floating
+            // Above always-on-top windows of other apps (PiP, sticky notes), below system alerts,
+            // so the Touch ID / password prompt still shows on top.
+            w.level = NSWindow.Level(rawValue: NSWindow.Level.screenSaver.rawValue - 1)
             w.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
             w.isReleasedWhenClosed = false
             w.appearance = NSAppearance(named: .darkAqua)   // system label colours read light on black
@@ -40,6 +49,22 @@ final class VerificationController {
         NSApp.activate()
         windows.first?.makeKey()
         timer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in self?.model.now = Date() }
+        // The cover blocks switching apps but not opening one (Spotlight, a notification banner).
+        // Any other app coming to the front during the check means someone is getting around it: lock.
+        activationObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main
+        ) { [weak self] note in
+            guard let self, self.active,
+                  let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
+                  app.processIdentifier != ProcessInfo.processInfo.processIdentifier else { return }
+            let id = app.bundleIdentifier ?? "pid \(app.processIdentifier)"
+            if Self.authUI.contains(where: { id.hasPrefix($0) }) {
+                self.log("verification: auth UI \(id) came forward (allowed)")
+                return
+            }
+            self.log("verification: \(id) came to the front; locking")
+            self.report(false)
+        }
         prompt()
     }
 
@@ -49,6 +74,8 @@ final class VerificationController {
         active = false
         timer?.invalidate()
         timer = nil
+        if let o = activationObserver { NSWorkspace.shared.notificationCenter.removeObserver(o) }
+        activationObserver = nil
         context?.invalidate()   // cancels the system prompt if it is still open
         context = nil
         windows.forEach { $0.orderOut(nil) }

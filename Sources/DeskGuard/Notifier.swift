@@ -2,7 +2,9 @@ import Foundation
 
 /// Sends alerts to ntfy (phone push with photo) and/or a Slack incoming webhook.
 enum Notifier {
-    static func send(title: String, message: String, image: Data?, completion: @escaping (String) -> Void) {
+    /// ntfy priority: 5 urgent (long buzz, breaks through Focus), 4 high, 3 default, 1 silent.
+    static func send(title: String, message: String, image: Data?, priority: Int = 4,
+                     completion: @escaping (String) -> Void) {
         let s = Settings.shared
         let group = DispatchGroup()
         var results: [String] = []
@@ -14,7 +16,7 @@ enum Notifier {
         } else if !s.ntfyTopic.isEmpty, let url = ntfyURL(server: s.ntfyServer, topic: s.ntfyTopic) {
             var req = URLRequest(url: url, timeoutInterval: 20)
             req.setValue(ascii(title), forHTTPHeaderField: "Title")
-            req.setValue("5", forHTTPHeaderField: "Priority")
+            req.setValue(String(min(5, max(1, priority))), forHTTPHeaderField: "Priority")
             req.setValue("rotating_light,computer", forHTTPHeaderField: "Tags")
             if !s.ntfyToken.isEmpty { req.setValue("Bearer \(ascii(s.ntfyToken))", forHTTPHeaderField: "Authorization") }
             if let image {

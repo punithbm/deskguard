@@ -29,7 +29,7 @@ final class Settings: ObservableObject {
 
     private init() {
         d.register(defaults: [
-            "autoArmOnIdle": true, "idleMinutes": 2, "watchWhenLocked": true, "lockedGraceSeconds": 10,
+            "autoArmOnIdle": true, "idleMinutes": 1, "watchWhenLocked": true, "lockedGraceSeconds": 15,
             "inputTriggers": true, "detectBlockedCamera": true, "speakWarning": true,
         ])
         autoArmOnIdle = d.bool(forKey: "autoArmOnIdle")

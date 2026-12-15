@@ -21,6 +21,11 @@ final class CameraMonitor: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
     /// Unique ID of the camera to use; nil picks the fallback order in `Cameras.resolve`.
     var preferredDeviceID: String?
 
+    #if DESKGUARD_SELFTEST
+    /// Brightness and region spread of each analysed frame, for threshold checks.
+    static var debugStats: [(Double, Double)] = []
+    #endif
+
     static var authorized: Bool {
         AVCaptureDevice.authorizationStatus(for: .video) == .authorized
     }
@@ -121,6 +126,10 @@ final class CameraMonitor: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
         // Ignore the first 2 s while auto-exposure settles.
         guard now.timeIntervalSince(startedAt) > 2 else { return }
 
+        #if DESKGUARD_SELFTEST
+        let st = Self.lumaStats(pb)
+        DispatchQueue.main.async { CameraMonitor.debugStats.append((st.mean, st.regionSpread)) }
+        #endif
         let sample = Self.analyse(pb).sample
         DispatchQueue.main.async { self.onSample?(sample) }
     }
@@ -128,8 +137,10 @@ final class CameraMonitor: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
     /// Person and covered-lens detection for one frame. `faceArea` is the largest face's share
     /// of the frame (0 if none), used to rank cameras.
     static func analyse(_ pb: CVPixelBuffer) -> (sample: FrameSample, faceArea: Double) {
-        let (mean, sd) = lumaStats(pb)
-        let blocked = (mean < 25 && sd < 12) || sd < 4
+        let (mean, regionSpread) = lumaStats(pb)
+        // Covered lens: every region of the image is about the same (nothing reaches the sensor).
+        // A dark room still has structure (screen glow, windows, edges), so regions differ.
+        let blocked = (mean < 45 && regionSpread < 4) || regionSpread < 2
 
         let faces = VNDetectFaceRectanglesRequest()
         faces.revision = VNDetectFaceRectanglesRequestRevision3   // reports head yaw
@@ -155,8 +166,10 @@ final class CameraMonitor: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
         return (FrameSample(person: closeFace || closeBody, blocked: blocked, seated: seated, looking: looking), faceArea)
     }
 
-    /// Mean and standard deviation of the luma plane, sampled on an 8 px grid.
-    private static func lumaStats(_ pb: CVPixelBuffer) -> (Double, Double) {
+    /// Mean luma, and the spread (standard deviation) of the average brightness of a 16 x 12 grid
+    /// of regions. Averaging each region removes sensor noise, which auto-exposure amplifies in
+    /// the dark, so the spread measures real scene structure rather than grain.
+    static func lumaStats(_ pb: CVPixelBuffer) -> (mean: Double, regionSpread: Double) {
         CVPixelBufferLockBaseAddress(pb, .readOnly)
         defer { CVPixelBufferUnlockBaseAddress(pb, .readOnly) }
         guard let base = CVPixelBufferGetBaseAddressOfPlane(pb, 0) else { return (128, 50) }
@@ -164,15 +177,21 @@ final class CameraMonitor: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
         let h = CVPixelBufferGetHeightOfPlane(pb, 0)
         let stride = CVPixelBufferGetBytesPerRowOfPlane(pb, 0)
         let px = base.assumingMemoryBound(to: UInt8.self)
-        var sum = 0.0, sumSq = 0.0, n = 0.0
-        for y in Swift.stride(from: 0, to: h, by: 8) {
-            for x in Swift.stride(from: 0, to: w, by: 8) {
-                let v = Double(px[y * stride + x])
-                sum += v; sumSq += v * v; n += 1
+        let cols = 16, rows = 12
+        var regionSum = [Double](repeating: 0, count: cols * rows)
+        var regionN = [Double](repeating: 0, count: cols * rows)
+        for y in Swift.stride(from: 0, to: h, by: 4) {
+            let r = min(rows - 1, y * rows / h)
+            for x in Swift.stride(from: 0, to: w, by: 4) {
+                let c = min(cols - 1, x * cols / w)
+                regionSum[r * cols + c] += Double(px[y * stride + x])
+                regionN[r * cols + c] += 1
             }
         }
-        guard n > 0 else { return (128, 50) }
-        let mean = sum / n
-        return (mean, (max(0, sumSq / n - mean * mean)).squareRoot())
+        let means = zip(regionSum, regionN).compactMap { $1 > 0 ? $0 / $1 : nil }
+        guard !means.isEmpty else { return (128, 50) }
+        let mean = means.reduce(0, +) / Double(means.count)
+        let variance = means.reduce(0) { $0 + ($1 - mean) * ($1 - mean) } / Double(means.count)
+        return (mean, variance.squareRoot())
     }
 }

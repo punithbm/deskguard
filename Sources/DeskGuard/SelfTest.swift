@@ -36,6 +36,7 @@ final class SelfTest {
         if CommandLine.arguments.contains("--verifytest") {
             // Shows the real cover and Touch ID prompt for 10 s. Never locks or sends anything.
             log("verify test: cover + prompt for 10 s")
+            verification.log = { self.log($0) }
             verification.onResult = { ok in
                 self.log("verify result: \(ok ? "VERIFIED" : "cancelled/failed (would lock)")")
                 self.verification.dismiss()
@@ -81,6 +82,12 @@ final class SelfTest {
         log("frames analysed: \(n) in \(Int(seconds))s (first 2s skipped for exposure)")
         log("frames with a person: \(samples.filter(\.person).count)/\(n)")
         log("frames flagged covered: \(samples.filter(\.blocked).count)/\(n)")
+        log("display asleep: \(System.displayAsleep())")
+        let st = CameraMonitor.debugStats
+        if !st.isEmpty {
+            log(String(format: "brightness %.0f-%.0f, region spread %.1f-%.1f (covered if spread < 4 when dark, < 2 always)",
+                       st.map(\.0).min()!, st.map(\.0).max()!, st.map(\.1).min()!, st.map(\.1).max()!))
+        }
         camera.snapshot { jpeg in
             self.camera.stop()
             let snapPath = (self.outPath as NSString).deletingLastPathComponent + "/deskguard-snapshot.jpg"
