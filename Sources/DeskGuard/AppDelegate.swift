@@ -1,0 +1,435 @@
+import AppKit
+import AVFoundation
+import Combine
+import ServiceManagement
+import SwiftUI
+
+/// Wires GuardCore to the real camera, idle timer, lock notifications and menu bar.
+final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
+    private let settings = Settings.shared
+    private let camera = CameraMonitor()
+    private var core = GuardCore() {
+        didSet {
+            if oldValue.mode != core.mode { EventLog.write("mode: \(oldValue.mode) -> \(core.mode)\(core.armedByIdle ? " (idle)" : "")") }
+            refreshIcon()
+        }
+    }
+    private var statusItem: NSStatusItem!
+    private var settingsWindow: NSWindow?
+    private var timer: Timer?
+    private var lastAlertStatus = "No alerts sent yet"
+    private var pendingPhoto: Data?
+    /// Bumped on every unlock so a snapshot still in flight cannot attach to a later alert.
+    private var photoGeneration = 0
+    private var cancellables: Set<AnyCancellable> = []
+    private var lastCameraRestart = Date.distantPast
+    private var choosingCamera = false
+
+    private var config: GuardConfig {
+        GuardConfig(
+            autoArmOnIdle: settings.autoArmOnIdle,
+            idleSeconds: Double(settings.idleMinutes * 60),
+            watchWhenLocked: settings.watchWhenLocked,
+            lockedGraceSeconds: Double(settings.lockedGraceSeconds),
+            inputTriggers: settings.inputTriggers,
+            detectBlockedCamera: settings.detectBlockedCamera,
+            cameraAuthorized: CameraMonitor.authorized)
+    }
+
+    // MARK: Lifecycle
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        EventLog.write("started; camera access \(CameraMonitor.authorized ? "granted" : "NOT granted"), auto-arm \(settings.autoArmOnIdle ? "after \(settings.idleMinutes) min idle" : "off")")
+        statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+        let menu = NSMenu()
+        menu.delegate = self
+        statusItem.menu = menu
+        refreshIcon()
+
+        camera.onSample = { [weak self] s in
+            guard let self else { return }
+            self.perform(self.core.sample(s, now: Date(), config: self.config))
+        }
+        camera.onError = { [weak self] msg in self?.cameraFailed(msg) }
+
+        let dnc = DistributedNotificationCenter.default()
+        dnc.addObserver(self, selector: #selector(screenDidLock), name: .init("com.apple.screenIsLocked"), object: nil)
+        dnc.addObserver(self, selector: #selector(screenDidUnlock), name: .init("com.apple.screenIsUnlocked"), object: nil)
+        NSWorkspace.shared.notificationCenter.addObserver(
+            self, selector: #selector(systemDidWake), name: NSWorkspace.didWakeNotification, object: nil)
+
+        timer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
+            guard let self else { return }
+            self.perform(self.core.tick(idle: System.idleSeconds(), now: Date(), config: self.config))
+        }
+
+        // Settings window toggles must reach the core too, not only the menu items.
+        settings.$watchWhenLocked.dropFirst().receive(on: RunLoop.main).sink { [weak self] _ in
+            guard let self else { return }
+            self.perform(self.core.settingsChanged(config: self.config))
+        }.store(in: &cancellables)
+
+        if settings.ntfyTopic.isEmpty && settings.slackWebhook.isEmpty { openSettings() }
+    }
+
+    private func perform(_ actions: [GuardAction]) {
+        for a in actions {
+            EventLog.write("action: \(a)")
+            switch a {
+            case .startCamera:
+                camera.preferredDeviceID = effectiveCameraID()
+                camera.start()
+                SleepGuard.hold()      // stay awake (network up) while watching
+            case .stopCamera:
+                camera.stop()
+                SleepGuard.release()
+            case .lockScreen:
+                System.lockScreen()
+                verifyLocked()
+            case .capturePhoto:
+                let gen = photoGeneration
+                camera.snapshot { [weak self] jpeg in
+                    guard let self, self.photoGeneration == gen else { return }
+                    self.pendingPhoto = jpeg
+                }
+            case .speakWarning:
+                if settings.speakWarning { System.speak("Warning. This Mac is protected. The owner has been alerted.") }
+            case .alert(let kind): sendAlert(kind)
+            }
+        }
+        refreshIcon()
+    }
+
+    // MARK: Alerts
+
+    private func sendAlert(_ kind: AlertKind) {
+        let host = System.hostName
+        let (title, message): (String, String)
+        switch kind {
+        case .personSat: (title, message) = ("Someone sat down at your Mac", "\(host) was locked by DeskGuard.")
+        case .cameraCovered: (title, message) = ("Camera was covered", "\(host) was locked by DeskGuard.")
+        case .keyboardUsed: (title, message) = ("Keyboard or trackpad used at your Mac", "\(host) was locked by DeskGuard.")
+        case .coveredWhileArming:
+            (title, message) = ("DeskGuard cannot see",
+                                "The camera on \(host) has been covered since it armed, so it cannot watch. Uncover it or check the camera.")
+        case .cameraLost:
+            (title, message) = ("Camera unplugged or failed", "The camera on \(host) stopped while watching. The Mac was locked.")
+        case .personAtLockScreen:
+            (title, message) = ("Someone is at your locked Mac",
+                                "A person has been at the lock screen of \(host) for \(settings.lockedGraceSeconds)s.")
+        case .coveredWhileLocked:
+            (title, message) = ("Camera covered on your locked Mac", "The camera on \(host) went dark while it was locked.")
+        case .unlockedAfterAlert:
+            (title, message) = ("Mac unlocked after an alert",
+                                "\(host) was unlocked after a DeskGuard alert. If this was not you, act now.")
+        }
+        let send: (Data?) -> Void = { [weak self] jpeg in
+            Notifier.send(title: title, message: message, image: jpeg) { status in
+                self?.lastAlertStatus = status
+                EventLog.write("alert \(kind) photo=\(jpeg != nil): \(status)")
+            }
+        }
+        if let photo = pendingPhoto, kind.withPhoto {
+            pendingPhoto = nil
+            send(photo)
+        } else if kind.withPhoto {
+            camera.snapshot(send)
+        } else {
+            send(nil)
+        }
+    }
+
+    private func cameraFailed(_ message: String) {
+        EventLog.write("camera problem: \(message)")
+        lastAlertStatus = message
+        // Try to get the camera back, at most once every 10 s.
+        if core.cameraOn, Date().timeIntervalSince(lastCameraRestart) > 10 {
+            lastCameraRestart = Date()
+            camera.stop()
+            core.cameraRestarted()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
+                guard let self, self.core.cameraOn else { return }
+                self.camera.start()
+            }
+        }
+        if core.mode == .watching {
+            perform(core.cameraLost(now: Date()))   // tampering while watching: lock and alert
+            return
+        }
+        guard core.screenLocked else { return }
+        Notifier.send(title: "DeskGuard lost the camera", message: "\(message) on \(System.hostName).",
+                      image: nil) { [weak self] status in self?.lastAlertStatus = status }
+    }
+
+    // MARK: Events
+
+    @objc private func armNow() {
+        guard !choosingCamera else { return }
+        CameraMonitor.requestAccess { [weak self] ok in
+            guard let self else { return }
+            guard ok else { self.showCameraDenied(); return }
+            // You just clicked, so you are at the desk: the right moment to pick the best camera.
+            if self.needsCameraProbe() {
+                self.chooseBestCamera { _ in self.perform(self.core.arm(byIdle: false, config: self.config)) }
+            } else {
+                self.perform(self.core.arm(byIdle: false, config: self.config))
+            }
+        }
+    }
+
+    // MARK: Camera choice
+
+    /// Picked camera, else the probe's choice, else nil (built-in, then external).
+    private func effectiveCameraID() -> String? {
+        if !settings.cameraID.isEmpty { return settings.cameraID }
+        return settings.autoCameraID.isEmpty ? nil : settings.autoCameraID
+    }
+
+    private func needsCameraProbe() -> Bool {
+        guard settings.cameraID.isEmpty else { return false }
+        let key = Cameras.candidateSetKey()
+        if Cameras.candidates().count <= 1 { return false }
+        return settings.autoCameraID.isEmpty || settings.autoCameraSetKey != key
+    }
+
+    /// Tests each camera for a few seconds and keeps the one with the best view of your face.
+    private func chooseBestCamera(_ done: @escaping (String) -> Void) {
+        choosingCamera = true
+        refreshIcon()
+        let key = Cameras.candidateSetKey()
+        Cameras.probe(Cameras.candidates()) { [weak self] results in
+            guard let self else { return }
+            self.choosingCamera = false
+            let summary: String
+            if let best = results.first, best.personFrames > 0 {
+                self.settings.autoCameraID = best.id
+                self.settings.autoCameraSetKey = key
+                summary = "Best: \(best.name). " + results.map {
+                    "\($0.name) \($0.frames > 0 ? Int(100 * Double($0.personFrames) / Double($0.frames)) : 0)% seen"
+                }.joined(separator: ", ")
+            } else {
+                summary = "No camera could see you; using \(Cameras.resolve(preferredID: nil)?.localizedName ?? "default")."
+            }
+            self.lastAlertStatus = summary
+            EventLog.write("camera probe: \(summary)")
+            self.refreshIcon()
+            done(summary)
+        }
+    }
+
+    @objc private func disarm() { perform(core.disarm(config: config)) }
+
+    @objc private func screenDidLock() {
+        EventLog.write("screen locked")
+        perform(core.screenDidLock(config: config))
+    }
+
+    /// The unlock notification can be posted by any local process, so it is only trusted
+    /// once the window server agrees the session is unlocked.
+    @objc private func screenDidUnlock() {
+        confirmUnlock(attempt: 0)
+    }
+
+    private func confirmUnlock(attempt: Int) {
+        guard core.screenLocked else { return }
+        if System.isScreenLocked() {
+            if attempt < 4 {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in self?.confirmUnlock(attempt: attempt + 1) }
+            } else {
+                EventLog.write("ignored an unlock notification: the screen is still locked")
+            }
+            return
+        }
+        EventLog.write("screen unlocked")
+        pendingPhoto = nil
+        photoGeneration += 1
+        perform(core.screenDidUnlock(idle: System.idleSeconds(), config: config))
+    }
+
+    /// Checks the lock took; tries the fallback once if it did not.
+    private func verifyLocked() {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
+            guard !System.isScreenLocked() else { return }
+            EventLog.write("screen did not lock; trying fallback")
+            System.lockFallback()
+        }
+    }
+
+    /// Quitting while armed is reported, and a pending alert is sent first.
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard core.mode == .watching || core.mode == .alarm else { return .terminateNow }
+        EventLog.write("quit while \(core.mode)")
+        let title = core.pendingAlert != nil ? "DeskGuard was quit during an alarm" : "DeskGuard was quit while armed"
+        Notifier.send(title: title, message: "\(System.hostName) is no longer protected.",
+                      image: pendingPhoto) { status in
+            EventLog.write("quit alert: \(status)")
+            sender.reply(toApplicationShouldTerminate: true)
+        }
+        // Do not hang forever if the network is down.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 8) { sender.reply(toApplicationShouldTerminate: true) }
+        return .terminateLater
+    }
+
+    @objc private func systemDidWake() {
+        guard core.cameraOn else { return }
+        camera.stop()
+        core.cameraRestarted()
+        camera.start()
+    }
+
+    // MARK: Menu bar
+
+    private var statusText: String {
+        let auth = AVCaptureDevice.authorizationStatus(for: .video)
+        if auth == .denied || auth == .restricted { return "Camera access denied" }
+        if choosingCamera { return "Choosing the best camera…" }
+        switch core.mode {
+        case .disarmed: return core.cameraOn ? "Watching the lock screen" : "Disarmed"
+        case .waitingForLeave:
+            return core.lastSampleBlocked ? "Armed: camera looks covered" : "Armed: waiting for you to leave"
+        case .watching: return "Watching"
+        case .alarm:
+            return core.pendingAlert != nil ? "Locked: unlock within \(settings.lockedGraceSeconds)s to cancel the alert"
+                                            : "Alarm sent, screen locked"
+        }
+    }
+
+    private func refreshIcon() {
+        guard let button = statusItem?.button else { return }
+        let symbol: String
+        switch core.mode {
+        case .disarmed: symbol = core.cameraOn ? "eye" : "eye.slash"
+        case .waitingForLeave: symbol = "hourglass"
+        case .watching: symbol = "eye.fill"
+        case .alarm: symbol = "exclamationmark.triangle.fill"
+        }
+        let image = NSImage(systemSymbolName: symbol, accessibilityDescription: "DeskGuard")
+        image?.isTemplate = true
+        button.image = image
+        button.toolTip = "DeskGuard: \(statusText)"
+    }
+
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        menu.removeAllItems()
+        menu.addItem(label(statusText))
+        menu.addItem(label(lastAlertStatus))
+        let cam = Cameras.resolve(preferredID: effectiveCameraID())?.localizedName ?? "none"
+        menu.addItem(label("Camera: \(cam)" + (settings.cameraID.isEmpty ? " (automatic)" : "")))
+        menu.addItem(.separator())
+
+        if core.mode == .disarmed {
+            menu.addItem(item("Arm now", #selector(armNow), key: "a"))
+        } else {
+            menu.addItem(item("Disarm", #selector(disarm), key: "d"))
+        }
+        let auto = item("Arm after \(settings.idleMinutes) min idle", #selector(toggleAutoArm))
+        auto.state = settings.autoArmOnIdle ? .on : .off
+        menu.addItem(auto)
+        let lockWatch = item("Watch the lock screen", #selector(toggleWatchLocked))
+        lockWatch.state = settings.watchWhenLocked ? .on : .off
+        menu.addItem(lockWatch)
+
+        menu.addItem(.separator())
+        menu.addItem(item("Send test alert", #selector(testAlert)))
+        menu.addItem(item("Settings…", #selector(openSettings), key: ","))
+        let login = item("Open at login", #selector(toggleLogin))
+        login.state = SMAppService.mainApp.status == .enabled ? .on : .off
+        menu.addItem(login)
+        menu.addItem(.separator())
+        menu.addItem(item("Quit DeskGuard", #selector(quit), key: "q"))
+    }
+
+    private func label(_ title: String) -> NSMenuItem {
+        let i = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+        i.isEnabled = false
+        return i
+    }
+
+    private func item(_ title: String, _ action: Selector, key: String = "") -> NSMenuItem {
+        let i = NSMenuItem(title: title, action: action, keyEquivalent: key)
+        i.target = self
+        return i
+    }
+
+    @objc private func toggleAutoArm() { settings.autoArmOnIdle.toggle() }
+
+    @objc private func toggleWatchLocked() {
+        settings.watchWhenLocked.toggle()   // the Combine sink applies it
+    }
+
+    /// Sends a test alert with a live camera photo, so it looks like a real one.
+    @objc private func testAlert() {
+        lastAlertStatus = "Sending test alert…"
+        let title = "DeskGuard test"
+        let message = "This is how an alert from \(System.hostName) looks. The photo is from the camera."
+        CameraMonitor.requestAccess { [weak self] ok in
+            guard let self else { return }
+            guard ok else {
+                Notifier.send(title: title, message: message + " (no camera access)", image: nil) { [weak self] s in
+                    self?.lastAlertStatus = s
+                }
+                return
+            }
+            let wasOn = self.core.cameraOn
+            if !wasOn { self.camera.start() }
+            // Give auto-exposure time to settle when the camera was off.
+            DispatchQueue.main.asyncAfter(deadline: .now() + (wasOn ? 0 : 2.5)) {
+                self.camera.snapshot { jpeg in
+                    if !wasOn && !self.core.cameraOn { self.camera.stop() }
+                    Notifier.send(title: title, message: message, image: jpeg) { [weak self] s in
+                        self?.lastAlertStatus = s
+                    }
+                }
+            }
+        }
+    }
+
+    @objc private func toggleLogin() {
+        do {
+            if SMAppService.mainApp.status == .enabled {
+                try SMAppService.mainApp.unregister()
+            } else {
+                try SMAppService.mainApp.register()
+            }
+        } catch {
+            lastAlertStatus = "Open at login failed: \(error.localizedDescription)"
+        }
+    }
+
+    @objc private func openSettings() {
+        if settingsWindow == nil {
+            let view = SettingsView(
+                onTest: { [weak self] in self?.testAlert() },
+                onFindCamera: { [weak self] done in
+                    guard let self else { return }
+                    CameraMonitor.requestAccess { ok in
+                        guard ok else { done("No camera access"); return }
+                        self.chooseBestCamera(done)
+                    }
+                })
+            let window = NSWindow(contentViewController: NSHostingController(rootView: view))
+            window.title = "DeskGuard Settings"
+            window.styleMask = [.titled, .closable]
+            window.isReleasedWhenClosed = false
+            settingsWindow = window
+        }
+        settingsWindow?.center()
+        NSApp.activate()
+        settingsWindow?.makeKeyAndOrderFront(nil)
+    }
+
+    @objc private func quit() { NSApp.terminate(nil) }
+
+    private func showCameraDenied() {
+        let alert = NSAlert()
+        alert.messageText = "DeskGuard needs camera access"
+        alert.informativeText = "Allow it in System Settings > Privacy & Security > Camera, then arm again."
+        alert.addButton(withTitle: "Open Settings")
+        alert.addButton(withTitle: "Cancel")
+        NSApp.activate()
+        if alert.runModal() == .alertFirstButtonReturn,
+           let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Camera") {
+            NSWorkspace.shared.open(url)
+        }
+    }
+}

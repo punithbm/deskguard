@@ -1,0 +1,326 @@
+import Foundation
+
+// Scenario tests for GuardCore. Build and run: ./test.sh
+
+var failures = 0
+var passed = 0
+
+func check(_ cond: Bool, _ msg: String, line: Int = #line) {
+    if cond { passed += 1 } else { failures += 1; print("  FAIL (line \(line)): \(msg)") }
+}
+
+func scenario(_ name: String, _ body: () -> Void) {
+    let before = failures
+    body()
+    print(failures == before ? "ok    \(name)" : "FAIL  \(name)")
+}
+
+let empty = FrameSample(person: false, blocked: false)
+let person = FrameSample(person: true, blocked: false)
+let dark = FrameSample(person: false, blocked: true)
+let t0 = Date(timeIntervalSince1970: 1_000_000)
+
+/// Feeds the same frame `count` times at 3 fps starting at `from`; returns all actions and the end time.
+@discardableResult
+func feed(_ g: inout GuardCore, _ s: FrameSample, count: Int, from: Date, config: GuardConfig = GuardConfig()) -> ([GuardAction], Date) {
+    var out: [GuardAction] = []
+    var t = from
+    for _ in 0..<count {
+        out += g.sample(s, now: t, config: config)
+        t = t.addingTimeInterval(0.33)
+    }
+    return (out, t)
+}
+
+/// Arms manually and walks away: returns a core in `.watching`.
+func watchingCore(config: GuardConfig = GuardConfig()) -> (GuardCore, Date) {
+    var g = GuardCore()
+    _ = g.tick(idle: 0, now: t0, config: config)
+    _ = g.arm(byIdle: false, config: config)
+    let (_, t) = feed(&g, empty, count: 12, from: t0, config: config)   // ~4 s with nobody there
+    return (g, t)
+}
+
+scenario("manual arm starts camera and waits for owner to leave") {
+    var g = GuardCore()
+    let a = g.arm(byIdle: false, config: GuardConfig())
+    check(a == [.startCamera], "arm should start camera, got \(a)")
+    check(g.mode == .waitingForLeave, "mode \(g.mode)")
+    // Owner still sitting: never moves to watching, never alarms.
+    let (acts, t) = feed(&g, person, count: 30, from: t0)
+    check(acts.isEmpty, "owner present while waiting must not alarm: \(acts)")
+    check(g.mode == .waitingForLeave, "still waiting")
+    // Owner leaves: after 3 s empty, watching.
+    feed(&g, empty, count: 11, from: t)
+    check(g.mode == .watching, "should be watching after 3 s empty, is \(g.mode)")
+}
+
+scenario("person sits down while watching: photo + lock at once, alert after grace") {
+    var (g, t) = watchingCore()
+    let (a1, t1) = feed(&g, person, count: 1, from: t)
+    check(a1.isEmpty, "one frame is not enough (debounce)")
+    let (a2, t2) = feed(&g, person, count: 1, from: t1)
+    check(a2 == [.capturePhoto, .lockScreen], "got \(a2)")
+    check(g.tick(idle: 50, now: t2.addingTimeInterval(9), config: GuardConfig()).isEmpty, "inside grace: no alert yet")
+    let a4 = g.tick(idle: 50, now: t2.addingTimeInterval(10.5), config: GuardConfig())
+    check(a4 == [.alert(.personSat), .speakWarning], "after grace: \(a4)")
+    check(g.mode == .alarm, "mode \(g.mode)")
+    let (a3, _) = feed(&g, person, count: 10, from: t1)
+    check(a3.isEmpty, "no repeat alarm while in alarm: \(a3)")
+}
+
+scenario("single false-positive frame does not trigger") {
+    var (g, t) = watchingCore()
+    var acts: [GuardAction] = []
+    for i in 0..<30 {
+        acts += g.sample(i % 3 == 0 ? person : empty, now: t, config: GuardConfig())
+        t = t.addingTimeInterval(0.33)
+    }
+    check(acts.isEmpty, "1 in 3 frames should not trigger: \(acts)")
+    check(g.mode == .watching, "still watching")
+}
+
+scenario("camera covered while watching: alarm after 3 s") {
+    var (g, t) = watchingCore()
+    let (a1, t1) = feed(&g, dark, count: 9, from: t)   // 0 .. 2.64 s
+    check(a1.isEmpty, "not yet: \(a1)")
+    let (a2, _) = feed(&g, dark, count: 2, from: t1)
+    check(a2 == [.lockScreen], "covered: lock without photo, got \(a2)")
+    check(g.pendingAlert?.kind == .cameraCovered, "pending covered alert")
+}
+
+scenario("covered detection can be turned off") {
+    var cfg = GuardConfig(); cfg.detectBlockedCamera = false
+    var (g, t) = watchingCore(config: cfg)
+    let (a, _) = feed(&g, dark, count: 30, from: t, config: cfg)
+    check(a.isEmpty, "got \(a)")
+}
+
+scenario("dark room from the start is not 'covered'") {
+    var g = GuardCore()
+    _ = g.screenDidLock(config: GuardConfig())
+    let (a, _) = feed(&g, dark, count: 60, from: t0)
+    check(a.isEmpty, "never saw a clear frame, should not alert: \(a)")
+}
+
+scenario("keyboard use while watching triggers alarm") {
+    var (g, _) = watchingCore()
+    _ = g.tick(idle: 30, now: t0, config: GuardConfig())
+    _ = g.tick(idle: 30.5, now: t0, config: GuardConfig())
+    let a = g.tick(idle: 0.2, now: t0, config: GuardConfig())
+    check(a == [.capturePhoto, .lockScreen], "got \(a)")
+    check(g.pendingAlert?.kind == .keyboardUsed, "pending keyboard alert")
+}
+
+scenario("keyboard trigger can be turned off") {
+    var cfg = GuardConfig(); cfg.inputTriggers = false
+    var (g, _) = watchingCore(config: cfg)
+    _ = g.tick(idle: 30, now: t0, config: cfg)
+    let a = g.tick(idle: 0.2, now: t0, config: cfg)
+    check(a.isEmpty && g.mode == .watching, "got \(a)")
+}
+
+scenario("auto-arm after idle; owner input cancels it") {
+    var g = GuardCore()
+    let cfg = GuardConfig()
+    check(g.tick(idle: 60, now: t0, config: cfg).isEmpty, "not idle long enough")
+    let a = g.tick(idle: 120, now: t0, config: cfg)
+    check(a == [.startCamera] && g.mode == .waitingForLeave && g.armedByIdle, "should auto-arm: \(a)")
+    let b = g.tick(idle: 0.1, now: t0, config: cfg)
+    check(b == [.stopCamera] && g.mode == .disarmed, "input should disarm idle-arm: \(b)")
+}
+
+scenario("auto-arm off: never arms") {
+    var g = GuardCore()
+    var cfg = GuardConfig(); cfg.autoArmOnIdle = false
+    check(g.tick(idle: 9999, now: t0, config: cfg).isEmpty && g.mode == .disarmed, "should stay disarmed")
+}
+
+scenario("no camera permission: does not arm") {
+    var g = GuardCore()
+    var cfg = GuardConfig(); cfg.cameraAuthorized = false
+    check(g.arm(byIdle: false, config: cfg).isEmpty && g.mode == .disarmed, "should not arm")
+    check(g.tick(idle: 9999, now: t0, config: cfg).isEmpty, "idle should not arm")
+    check(g.screenDidLock(config: cfg).isEmpty, "lock should not start camera")
+}
+
+scenario("manual arm is not cancelled by input before watching") {
+    var g = GuardCore()
+    _ = g.tick(idle: 5, now: t0, config: GuardConfig())
+    _ = g.arm(byIdle: false, config: GuardConfig())
+    let a = g.tick(idle: 0.1, now: t0, config: GuardConfig())
+    check(a.isEmpty && g.mode == .waitingForLeave, "got \(a) mode \(g.mode)")
+}
+
+scenario("owner comes back to an armed Mac: lock, unlock in grace, no phone alert") {
+    var (g, t) = watchingCore()
+    (_, t) = feed(&g, person, count: 2, from: t)
+    check(g.mode == .alarm && g.pendingAlert != nil, "alarm pending")
+    _ = g.screenDidLock(config: GuardConfig())
+    let (a, _) = feed(&g, person, count: 15, from: t)
+    check(a.isEmpty, "frames while pending send nothing: \(a)")
+    check(g.tick(idle: 1, now: t.addingTimeInterval(5), config: GuardConfig()).isEmpty, "inside grace")
+    let u = g.screenDidUnlock(idle: 0, config: GuardConfig())
+    check(u == [.stopCamera], "no alert, no follow-up: \(u)")
+    check(g.pendingAlert == nil && g.mode == .disarmed, "cleared")
+    check(g.tick(idle: 1, now: t.addingTimeInterval(60), config: GuardConfig()).isEmpty, "cancelled alert never fires")
+}
+
+scenario("intruder stays: one alert after grace, no duplicate lock-screen alert, follow-up on unlock") {
+    var (g, t) = watchingCore()
+    (_, t) = feed(&g, person, count: 2, from: t)
+    _ = g.screenDidLock(config: GuardConfig())
+    let fire = g.tick(idle: 50, now: t.addingTimeInterval(11), config: GuardConfig())
+    check(fire == [.alert(.personSat), .speakWarning], "got \(fire)")
+    let (a2, _) = feed(&g, person, count: 300, from: t.addingTimeInterval(11))   // ~99 s more
+    check(a2.isEmpty, "lock-screen alert suppressed by cooldown: \(a2)")
+    let u = g.screenDidUnlock(idle: 0, config: GuardConfig())
+    check(u == [.alert(.unlockedAfterAlert), .stopCamera], "follow-up: \(u)")
+}
+
+scenario("lock call failed (screen still unlocked): alert still fires after grace") {
+    var (g, t) = watchingCore()
+    (_, t) = feed(&g, person, count: 2, from: t)
+    let a = g.tick(idle: 50, now: t.addingTimeInterval(11), config: GuardConfig())
+    check(a == [.alert(.personSat), .speakWarning], "got \(a)")
+}
+
+scenario("locked by user, someone sits at lock screen: alert after grace, then cooldown") {
+    var g = GuardCore()
+    _ = g.screenDidLock(config: GuardConfig())
+    let (a1, t1) = feed(&g, person, count: 29, from: t0)       // < 10 s
+    check(a1.isEmpty, "inside grace: \(a1)")
+    let (a2, t2) = feed(&g, person, count: 3, from: t1)
+    check(a2 == [.alert(.personAtLockScreen)], "got \(a2)")
+    let (a3, _) = feed(&g, person, count: 300, from: t2)      // ~99 s more, cooldown 120 s
+    check(a3.isEmpty, "cooldown: \(a3)")
+}
+
+scenario("owner returns and unlocks inside grace: no alert, disarmed") {
+    var g = GuardCore()
+    _ = g.arm(byIdle: false, config: GuardConfig())
+    _ = g.screenDidLock(config: GuardConfig())
+    let (a, _) = feed(&g, person, count: 15, from: t0)        // 5 s at lock screen
+    check(a.isEmpty, "got \(a)")
+    let u = g.screenDidUnlock(idle: 0, config: GuardConfig())
+    check(u == [.stopCamera] && g.mode == .disarmed && !g.cameraOn, "got \(u)")
+}
+
+scenario("unlock after an alert sends follow-up") {
+    var (g, t) = watchingCore()
+    feed(&g, person, count: 2, from: t)
+    _ = g.screenDidLock(config: GuardConfig())
+    _ = g.tick(idle: 50, now: t.addingTimeInterval(11), config: GuardConfig())
+    let u = g.screenDidUnlock(idle: 0, config: GuardConfig())
+    check(u == [.alert(.unlockedAfterAlert), .stopCamera], "got \(u)")
+    let u2 = g.screenDidUnlock(idle: 0, config: GuardConfig())
+    check(!u2.contains(.alert(.unlockedAfterAlert)), "follow-up only once")
+    t = t0
+}
+
+scenario("lock screen watch: Ctrl-Cmd-Q while disarmed starts camera") {
+    var g = GuardCore()
+    let a = g.screenDidLock(config: GuardConfig())
+    check(a == [.startCamera] && g.mode == .disarmed, "got \(a)")
+    var cfg = GuardConfig(); cfg.watchWhenLocked = false
+    var g2 = GuardCore()
+    check(g2.screenDidLock(config: cfg).isEmpty, "off: no camera")
+}
+
+scenario("lock screen watch: turning setting off stops camera") {
+    var g = GuardCore()
+    _ = g.screenDidLock(config: GuardConfig())
+    var cfg = GuardConfig(); cfg.watchWhenLocked = false
+    check(g.settingsChanged(config: cfg) == [.stopCamera], "should stop")
+}
+
+scenario("covered while locked: alert after 5 s, 5 min cooldown") {
+    var g = GuardCore()
+    _ = g.screenDidLock(config: GuardConfig())
+    var (_, t) = feed(&g, empty, count: 3, from: t0)
+    let (a1, t1) = feed(&g, dark, count: 15, from: t)
+    check(a1.isEmpty, "under 5 s: \(a1)")
+    let (a2, t2) = feed(&g, dark, count: 2, from: t1)
+    check(a2 == [.alert(.coveredWhileLocked)], "got \(a2)")
+    let (a3, _) = feed(&g, dark, count: 600, from: t2)
+    check(a3.isEmpty, "cooldown: \(a3)")
+    t = t2
+}
+
+scenario("idle ticks are ignored while locked") {
+    var g = GuardCore()
+    _ = g.screenDidLock(config: GuardConfig())
+    check(g.tick(idle: 9999, now: t0, config: GuardConfig()).isEmpty && g.mode == .disarmed, "no arm while locked")
+}
+
+scenario("frames after camera stop are ignored") {
+    var g = GuardCore()
+    _ = g.arm(byIdle: false, config: GuardConfig())
+    _ = g.disarm(config: GuardConfig())
+    let (a, _) = feed(&g, person, count: 10, from: t0)
+    check(a.isEmpty, "got \(a)")
+}
+
+scenario("covered alarm fires: no duplicate 'covered while locked' alert") {
+    var (g, t) = watchingCore()
+    (_, t) = feed(&g, dark, count: 11, from: t)
+    check(g.pendingAlert?.kind == .cameraCovered, "pending covered")
+    _ = g.screenDidLock(config: GuardConfig())
+    let fire = g.tick(idle: 50, now: t.addingTimeInterval(11), config: GuardConfig())
+    check(fire == [.alert(.cameraCovered), .speakWarning], "got \(fire)")
+    let (a, _) = feed(&g, dark, count: 60, from: t.addingTimeInterval(11))
+    check(a.isEmpty, "no duplicate: \(a)")
+}
+
+scenario("typing at the lock screen with no face visible: alert after grace") {
+    var g = GuardCore()
+    _ = g.screenDidLock(config: GuardConfig())
+    var t = t0
+    _ = g.tick(idle: 60, now: t, config: GuardConfig())
+    t = t.addingTimeInterval(0.5)
+    check(g.tick(idle: 0.1, now: t, config: GuardConfig()).isEmpty, "input starts the timer")
+    let (a1, _) = feed(&g, empty, count: 20, from: t)   // camera sees nobody
+    check(a1.isEmpty, "inside grace: \(a1)")
+    let fire = g.tick(idle: 7, now: t.addingTimeInterval(10.5), config: GuardConfig())
+    check(fire == [.alert(.personAtLockScreen)], "got \(fire)")
+}
+
+scenario("owner types password at lock screen and unlocks in grace: no alert") {
+    var g = GuardCore()
+    _ = g.screenDidLock(config: GuardConfig())
+    _ = g.tick(idle: 60, now: t0, config: GuardConfig())
+    _ = g.tick(idle: 0.1, now: t0.addingTimeInterval(0.5), config: GuardConfig())
+    let u = g.screenDidUnlock(idle: 0, config: GuardConfig())
+    check(u == [.stopCamera], "got \(u)")
+    check(g.tick(idle: 20, now: t0.addingTimeInterval(30), config: GuardConfig()).isEmpty, "nothing later")
+}
+
+scenario("camera unplugged while watching: lock and alert (no photo)") {
+    var (g, t) = watchingCore()
+    let a = g.cameraLost(now: t)
+    check(a == [.lockScreen] && g.pendingAlert?.kind == .cameraLost, "got \(a)")
+    let fire = g.tick(idle: 50, now: t.addingTimeInterval(11), config: GuardConfig())
+    check(fire == [.alert(.cameraLost), .speakWarning], "got \(fire)")
+    t = t0
+}
+
+scenario("camera lost while disarmed or waiting: no alarm") {
+    var g = GuardCore()
+    check(g.cameraLost(now: t0).isEmpty, "disarmed")
+    _ = g.arm(byIdle: false, config: GuardConfig())
+    check(g.cameraLost(now: t0).isEmpty && g.mode == .waitingForLeave, "waiting")
+}
+
+scenario("camera covered from the moment of arming: one warning alert, no lock") {
+    var g = GuardCore()
+    _ = g.arm(byIdle: true, config: GuardConfig())
+    let (a1, t1) = feed(&g, dark, count: 30, from: t0)      // ~9.9 s
+    check(a1.isEmpty, "under 10 s: \(a1)")
+    let (a2, t2) = feed(&g, dark, count: 2, from: t1)
+    check(a2 == [.alert(.coveredWhileArming)], "got \(a2)")
+    let (a3, _) = feed(&g, dark, count: 100, from: t2)
+    check(a3.isEmpty && g.mode == .waitingForLeave, "only once, no lock: \(a3)")
+}
+
+print("\n\(passed) checks passed, \(failures) failed")
+exit(failures == 0 ? 0 : 1)
