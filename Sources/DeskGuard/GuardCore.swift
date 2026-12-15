@@ -14,6 +14,8 @@ struct FrameSample: Equatable {
     /// Someone nearby facing the Mac, anywhere in the frame (standing and staring counts).
     /// Looser than `seated`, so it needs much longer before it triggers.
     var looking: Bool = false
+    /// Width of the largest face, as a share of the frame (0 if none). Logged to tune thresholds.
+    var faceWidth: Double = 0
 }
 
 struct GuardConfig {
@@ -43,7 +45,7 @@ enum AlertKind: Equatable {
     var priority: Int {
         switch self {
         case .notVerified, .unlockedAfterAlert: return 5       // nobody proved it was you
-        case .verified: return 1                               // all clear: silent
+        case .verified: return 1                               // all clear (not pushed: see AppDelegate.sendAlert)
         case .coveredWhileArming, .cameraSwitched: return 3
         default: return 4                                      // someone is there: check it
         }
@@ -255,7 +257,9 @@ struct GuardCore {
             } else {
                 blockedSince = nil
             }
-            if s.person || s.blocked {
+            // Anyone who could trigger the staring rule counts as still here: otherwise you, sitting
+            // across the room facing the Mac, look "gone" and then set off the alarm yourself.
+            if s.person || s.looking || s.seated || s.blocked {
                 noPersonSince = nil
             } else {
                 if noPersonSince == nil { noPersonSince = now }

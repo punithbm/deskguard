@@ -83,6 +83,11 @@ final class SelfTest {
         log("frames with a person: \(samples.filter(\.person).count)/\(n)")
         log("frames flagged covered: \(samples.filter(\.blocked).count)/\(n)")
         log("display asleep: \(System.displayAsleep())")
+        let widths = CameraMonitor.debugFaceWidths
+        if !widths.isEmpty {
+            log(String(format: "largest face width per frame: %.3f-%.3f, median %.3f (seated > 0.10, staring > 0.06)",
+                       widths.min()!, widths.max()!, widths.sorted()[widths.count / 2]))
+        } else { log("no faces seen") }
         let st = CameraMonitor.debugStats
         if !st.isEmpty {
             log(String(format: "brightness %.0f-%.0f, region spread %.1f-%.1f (covered if spread < 4 when dark, < 2 always)",

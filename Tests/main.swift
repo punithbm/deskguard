@@ -466,5 +466,16 @@ scenario("no spare camera: covered alerts as before") {
     check(a == started(.cameraCovered), "got \(a)")
 }
 
+scenario("owner sitting across the room facing the Mac: never counts as left, never triggers") {
+    var g = GuardCore()
+    var t = t0
+    _ = g.tick(idle: 130, now: t, config: testConfig())          // auto-arm
+    check(g.mode == .waitingForLeave, "armed, waiting")
+    var acts: [GuardAction] = []
+    var a: [GuardAction] = []
+    (a, t) = feed(&g, starer, count: 120, from: t); acts += a    // 40 s facing it from the sofa
+    check(g.mode == .waitingForLeave && acts.isEmpty, "still waiting, no alert: \(acts)")
+}
+
 print("\n\(passed) checks passed, \(failures) failed")
 exit(failures == 0 ? 0 : 1)

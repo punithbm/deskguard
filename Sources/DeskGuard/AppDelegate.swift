@@ -54,7 +54,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             guard let self else { return }
             var s = s
             if s.blocked && System.displayAsleep() { s.blocked = false }   // dark room, screen off
-            self.perform(self.core.sample(s, now: Date(), config: self.config))
+            let actions = self.core.sample(s, now: Date(), config: self.config)
+            if actions.contains(.startVerification) {
+                EventLog.write(String(format: "trigger frame: face width %.3f, seated %@, looking %@, person %@",
+                                      s.faceWidth, "\(s.seated)", "\(s.looking)", "\(s.person)"))
+            }
+            self.perform(actions)
         }
         camera.onError = { [weak self] msg in self?.cameraFailed(msg) }
         verification.log = { EventLog.write($0) }
@@ -134,6 +139,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     // MARK: Alerts
 
     private func sendAlert(_ kind: AlertKind) {
+        // "It was you" is not pushed: the ntfy iPhone app shows even the lowest priority, and a
+        // second notification every time you come back teaches you to ignore them. A failed check
+        // still sends an urgent "not verified".
+        if kind == .verified {
+            EventLog.write("verified by Touch ID or password (no push sent)")
+            lastAlertStatus = "Verified it was you at \(DateFormatter.localizedString(from: Date(), dateStyle: .none, timeStyle: .short))"
+            return
+        }
         let host = System.hostName
         let (title, message): (String, String)
         switch kind {

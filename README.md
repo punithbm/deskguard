@@ -25,7 +25,7 @@ the login password or Apple Watch approval is the identity check.
    It says: "The owner has been alerted. Verify with Touch ID within 15 seconds, or this Mac
    will lock." App switching, Force Quit, logout, the Dock and the menu bar are disabled, and if
    any other app comes to the front (Spotlight, a notification) it locks at once.
-4. Verified: the cover closes, DeskGuard disarms, and you get "Verified: it was you".
+4. Verified: the cover closes and DeskGuard disarms. No second notification is sent.
 5. "Lock now", failed attempts or 15 s without verifying: the Mac locks and you get
    "Not verified: Mac locked". If it is later unlocked, a follow-up says so.
 
@@ -103,8 +103,9 @@ server and an access token. A Slack incoming webhook can be added for text alert
 Failed sends wait for the network and retry for about 15 minutes.
 
 Alerts use ntfy priorities so the important ones stand out: "someone is at your Mac" is high
-(sound), "not verified, Mac locked" and "unlocked after an alert" are urgent, and "verified: it
-was you" is silent.
+(sound), "not verified, Mac locked" and "unlocked after an alert" are urgent. A successful Touch
+ID check sends nothing (it shows in the menu and the log), so coming back to your own desk means
+one notification, not two.
 
 ## Security model
 

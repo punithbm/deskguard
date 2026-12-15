@@ -24,6 +24,7 @@ final class CameraMonitor: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
     #if DESKGUARD_SELFTEST
     /// Brightness and region spread of each analysed frame, for threshold checks.
     static var debugStats: [(Double, Double)] = []
+    static var debugFaceWidths: [Double] = []
     #endif
 
     static var authorized: Bool {
@@ -177,6 +178,11 @@ final class CameraMonitor: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
             closeBody = (bodies.results ?? []).contains { $0.confidence > 0.6 && $0.boundingBox.height > 0.35 }
         }
         let faceArea = faceBoxes.map { Double($0.width * $0.height) }.max() ?? 0
+        #if DESKGUARD_SELFTEST
+        if let w = faceBoxes.map({ Double($0.width) }).max() {
+            DispatchQueue.main.async { CameraMonitor.debugFaceWidths.append(w) }
+        }
+        #endif
         // Seated: close, roughly centred, and facing the screen (a 3/4 view counts, a profile
         // does not). Someone walking past is usually at the edge, side-on, or too brief.
         func facing(_ f: VNFaceObservation) -> Bool { abs(f.yaw?.doubleValue ?? 0) <= 0.8 }   // about 45 degrees
@@ -185,9 +191,12 @@ final class CameraMonitor: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
             return b.width > 0.10 && b.midX > 0.12 && b.midX < 0.88 && facing(f)
         }
         // Standing nearby and facing the Mac, anywhere in the frame. People across the room
-        // (smaller faces) do not count.
-        let looking = (faces.results ?? []).contains { $0.boundingBox.width > 0.06 && facing($0) }
-        return (FrameSample(person: closeFace || closeBody, blocked: blocked, seated: seated, looking: looking), faceArea)
+        // (smaller faces) do not count: one sitting about 2 m away set this off at 0.06.
+        // Standing at the desk is about 0.08-0.12; seated is 0.10-0.15; across the room is smaller.
+        let looking = (faces.results ?? []).contains { $0.boundingBox.width > 0.08 && facing($0) }
+        let faceWidth = faceBoxes.map { Double($0.width) }.max() ?? 0
+        return (FrameSample(person: closeFace || closeBody, blocked: blocked, seated: seated, looking: looking,
+                            faceWidth: faceWidth), faceArea)
     }
 
     /// Mean luma, and the spread (standard deviation) of the average brightness of a 16 x 12 grid
