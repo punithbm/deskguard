@@ -18,7 +18,8 @@ password. If they can't within 10 seconds, it locks the Mac.
 It does not recognise faces. Any person who sits down triggers it, you included. Touch ID,
 the login password or Apple Watch approval is the identity check.
 
-1. Someone is seated for 2 s (or types, or covers or unplugs the camera).
+1. Someone is seated for 2 s, or stands facing the Mac for 8 s (or types, or covers or
+   unplugs the camera). People walking past do not count.
 2. Your phone gets the alert with their photo **immediately**.
 3. Every screen is covered with "Verify it's you" and the system Touch ID / password prompt.
    It says: "The owner has been alerted. Verify with Touch ID within 10 seconds, or this Mac
@@ -32,7 +33,7 @@ stateDiagram-v2
     Disarmed --> WaitingForLeave: Arm now / idle 2 min
     WaitingForLeave --> Disarmed: input (idle-armed only)
     WaitingForLeave --> Watching: nobody in frame for 3 s
-    Watching --> Verifying: seated 2 s / camera covered 3 s / unplugged / keyboard (alert sent)
+    Watching --> Verifying: seated 2 s / staring 8 s / camera covered 3 s / unplugged / keyboard (alert sent)
     Verifying --> Disarmed: Touch ID or password ("verified" sent)
     Verifying --> Locked: cancel, failure or 10 s ("not verified" sent)
     Locked --> Disarmed: unlock (follow-up sent)
@@ -104,7 +105,8 @@ Failed sends wait for the network and retry for about 15 minutes.
 | Threat | Handling |
 |---|---|
 | Person sits at the unlocked Mac | After 2 s seated: alert with photo, Touch ID/password check, lock after 10 s without it |
-| People walking past | Ignored: side-on, at the frame edge, or there for under 2 s |
+| Someone standing and staring | Facing the Mac from nearby for 8 s (70% of frames): same alert and check |
+| People walking past | Ignored: side-on, at the frame edge, across the room, or facing it only briefly |
 | Typing out of camera view | Any keyboard or trackpad input while watching locks |
 | Camera covered or unplugged | Locks and alerts; covered at arming time sends a warning |
 | Quitting DeskGuard while armed | Sends an alert (and any pending one) before exiting |

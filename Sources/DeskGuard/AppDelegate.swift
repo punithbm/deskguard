@@ -112,6 +112,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let (title, message): (String, String)
         switch kind {
         case .personSat: (title, message) = ("Someone sat down at your Mac", "\(host): asking them to verify. It locks if they can't.")
+        case .personLingering:
+            (title, message) = ("Someone has been standing at your Mac", "\(host): asking them to verify. It locks if they can't.")
         case .cameraCovered: (title, message) = ("Camera was covered", "\(host): asking for verification. It locks if it fails.")
         case .keyboardUsed: (title, message) = ("Keyboard or trackpad used at your Mac", "\(host): asking them to verify. It locks if they can't.")
         case .verified: (title, message) = ("Verified: it was you", "\(host): Touch ID or password confirmed. All clear.")

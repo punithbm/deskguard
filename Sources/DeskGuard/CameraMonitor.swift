@@ -144,12 +144,15 @@ final class CameraMonitor: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
         let faceArea = faceBoxes.map { Double($0.width * $0.height) }.max() ?? 0
         // Seated: close, roughly centred, and facing the screen (a 3/4 view counts, a profile
         // does not). Someone walking past is usually at the edge, side-on, or too brief.
+        func facing(_ f: VNFaceObservation) -> Bool { abs(f.yaw?.doubleValue ?? 0) <= 0.8 }   // about 45 degrees
         let seated = (faces.results ?? []).contains { f in
             let b = f.boundingBox
-            let facing = abs(f.yaw?.doubleValue ?? 0) <= 0.8   // about 45 degrees
-            return b.width > 0.10 && b.midX > 0.12 && b.midX < 0.88 && facing
+            return b.width > 0.10 && b.midX > 0.12 && b.midX < 0.88 && facing(f)
         }
-        return (FrameSample(person: closeFace || closeBody, blocked: blocked, seated: seated), faceArea)
+        // Standing nearby and facing the Mac, anywhere in the frame. People across the room
+        // (smaller faces) do not count.
+        let looking = (faces.results ?? []).contains { $0.boundingBox.width > 0.06 && facing($0) }
+        return (FrameSample(person: closeFace || closeBody, blocked: blocked, seated: seated, looking: looking), faceArea)
     }
 
     /// Mean and standard deviation of the luma plane, sampled on an 8 px grid.

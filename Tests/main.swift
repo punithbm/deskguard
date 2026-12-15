@@ -19,6 +19,8 @@ let empty = FrameSample(person: false, blocked: false)
 let person = FrameSample(person: true, blocked: false, seated: true)
 /// Visible but not seated: walking past, side-on or at the edge of the frame.
 let passer = FrameSample(person: true, blocked: false, seated: false)
+/// Standing nearby facing the Mac, but not seated (off-centre or a bit farther away).
+let starer = FrameSample(person: true, blocked: false, seated: false, looking: true)
 let dark = FrameSample(person: false, blocked: true)
 let t0 = Date(timeIntervalSince1970: 1_000_000)
 
@@ -363,6 +365,43 @@ scenario("camera covered from the moment of arming: one warning alert, no lock")
     check(a2 == [.alert(.coveredWhileArming)], "got \(a2)")
     let (a3, _) = feed(&g, dark, count: 100, from: t2)
     check(a3.isEmpty && g.mode == .waitingForLeave, "only once, no lock: \(a3)")
+}
+
+scenario("walking across facing the camera for 2 s: no trigger") {
+    var (g, t) = watchingCore()
+    (_, t) = feed(&g, passer, count: 2, from: t)
+    (_, t) = feed(&g, starer, count: 6, from: t)                // ~2 s facing while crossing
+    let (a, _) = feed(&g, passer, count: 3, from: t)
+    let (b, _) = feed(&g, empty, count: 30, from: t)
+    check(a.isEmpty && b.isEmpty && g.mode == .watching, "got \(a) \(b)")
+}
+
+scenario("standing and staring: triggers after 8 s, not before") {
+    var (g, t) = watchingCore()
+    let (a1, t1) = feed(&g, starer, count: 24, from: t)         // 0 .. 7.6 s
+    check(a1.isEmpty, "under 8 s: \(a1)")
+    let (a2, _) = feed(&g, starer, count: 2, from: t1)
+    check(a2 == started(.personLingering) && g.mode == .verifying, "got \(a2)")
+}
+
+scenario("standing, glancing away for under 1.5 s, still counts as staring") {
+    var (g, t) = watchingCore()
+    var acts: [GuardAction] = []
+    var a: [GuardAction] = []
+    (a, t) = feed(&g, starer, count: 12, from: t); acts += a     // 4 s
+    (a, t) = feed(&g, passer, count: 3, from: t); acts += a      // glance away 1 s
+    (a, t) = feed(&g, starer, count: 12, from: t); acts += a     // 4 s more
+    check(acts == started(.personLingering), "got \(acts)")
+}
+
+scenario("staring, then leaving for 2 s, restarts the 8 s timer") {
+    var (g, t) = watchingCore()
+    var acts: [GuardAction] = []
+    var a: [GuardAction] = []
+    (a, t) = feed(&g, starer, count: 18, from: t); acts += a     // 6 s
+    (a, t) = feed(&g, empty, count: 6, from: t); acts += a       // gone 2 s
+    (a, t) = feed(&g, starer, count: 18, from: t); acts += a     // 6 s again
+    check(acts.isEmpty && g.mode == .watching, "got \(acts)")
 }
 
 print("\n\(passed) checks passed, \(failures) failed")

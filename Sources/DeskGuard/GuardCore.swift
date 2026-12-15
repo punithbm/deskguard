@@ -11,6 +11,9 @@ struct FrameSample: Equatable {
     /// Someone sitting at the Mac: a close face, roughly centred, facing the screen.
     /// Stricter than `person`, so people walking past do not lock the Mac.
     var seated: Bool = false
+    /// Someone nearby facing the Mac, anywhere in the frame (standing and staring counts).
+    /// Looser than `seated`, so it needs much longer before it triggers.
+    var looking: Bool = false
 }
 
 struct GuardConfig {
@@ -24,7 +27,7 @@ struct GuardConfig {
 }
 
 enum AlertKind: Equatable {
-    case personSat, cameraCovered, keyboardUsed, cameraLost
+    case personSat, personLingering, cameraCovered, keyboardUsed, cameraLost
     case personAtLockScreen, coveredWhileLocked
     /// Covered while arming: it cannot see you leave, so it cannot protect you. Alert only, no lock.
     case coveredWhileArming
@@ -34,7 +37,7 @@ enum AlertKind: Equatable {
 
     var withPhoto: Bool {
         switch self {
-        case .personSat, .keyboardUsed, .personAtLockScreen, .notVerified: return true
+        case .personSat, .personLingering, .keyboardUsed, .personAtLockScreen, .notVerified: return true
         case .cameraCovered, .cameraLost, .coveredWhileLocked, .coveredWhileArming,
              .unlockedAfterAlert, .verified: return false
         }
@@ -65,6 +68,10 @@ struct GuardCore {
 
     private var seatedSince: Date?
     private var seatedMisses = 0
+    private var lookingSince: Date?
+    private var lookingMisses = 0
+    private var lookingHits = 0
+    private var lookingFrames = 0
     private var noPersonSince: Date?
     private var blockedSince: Date?
     private var seenClearFrame = false
@@ -83,6 +90,8 @@ struct GuardCore {
     static let leaveSeconds: Double = 3
     /// How long someone must be seated before it locks. Walking past takes less.
     static let seatedSeconds: Double = 2
+    /// Standing and staring at the Mac. Walking past takes a second or two.
+    static let lingerSeconds: Double = 8
     static let coveredSeconds: Double = 3
     static let lockedCoveredSeconds: Double = 5
     static let armingCoveredSeconds: Double = 10
@@ -130,6 +139,10 @@ struct GuardCore {
     private mutating func resetSeated() {
         seatedSince = nil
         seatedMisses = 0
+        lookingSince = nil
+        lookingMisses = 0
+        lookingHits = 0
+        lookingFrames = 0
     }
 
     private mutating func resetDetection() {
@@ -238,6 +251,23 @@ struct GuardCore {
                 // One missed frame (a blink, a head turn) does not restart the timer; two do.
                 seatedMisses += 1
                 if seatedMisses >= 2 { seatedSince = nil }
+            }
+            // Standing and staring: 8 s with the face toward the Mac in at least 70% of frames.
+            // Short glances away are fine; a flickering one-frame detection is not.
+            if s.looking || s.seated {
+                if lookingSince == nil { lookingSince = now; lookingHits = 0; lookingFrames = 0 }
+                lookingMisses = 0
+                lookingHits += 1
+            } else if lookingSince != nil {
+                lookingMisses += 1
+                if lookingMisses >= 4 { lookingSince = nil }   // gone for over a second
+            }
+            if let since = lookingSince {
+                lookingFrames += 1
+                if now.timeIntervalSince(since) >= Self.lingerSeconds,
+                   Double(lookingHits) >= 0.7 * Double(lookingFrames) {
+                    return triggerAlarm(.personLingering, now: now)
+                }
             }
             if covered {
                 if blockedSince == nil { blockedSince = now }
