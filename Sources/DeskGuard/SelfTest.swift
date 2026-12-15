@@ -30,7 +30,26 @@ final class SelfTest {
         try? lines.joined(separator: "\n").write(toFile: outPath, atomically: true, encoding: .utf8)
     }
 
+    private let verification = VerificationController()
+
     func run() {
+        if CommandLine.arguments.contains("--verifytest") {
+            // Shows the real cover and Touch ID prompt for 10 s. Never locks or sends anything.
+            log("verify test: cover + prompt for 10 s")
+            verification.onResult = { ok in
+                self.log("verify result: \(ok ? "VERIFIED" : "cancelled/failed (would lock)")")
+                self.verification.dismiss()
+                self.finish()
+            }
+            verification.start(seconds: 10)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 10.5) {
+                guard self.verification.isActive else { return }
+                self.log("verify result: timed out (would lock)")
+                self.verification.dismiss()
+                self.finish()
+            }
+            return
+        }
         log("idle seconds readable: \(String(format: "%.1f", System.idleSeconds()))")
         let h = dlopen("/System/Library/PrivateFrameworks/login.framework/Versions/Current/login", RTLD_NOW)
         log("lock function found: \(h.flatMap { dlsym($0, "SACLockScreenImmediate") } != nil)")

@@ -18,9 +18,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var settingsWindow: NSWindow?
     private var timer: Timer?
     private var lastAlertStatus = "No alerts sent yet"
-    private var pendingPhoto: Data?
-    /// Bumped on every unlock so a snapshot still in flight cannot attach to a later alert.
-    private var photoGeneration = 0
+    private let verification = VerificationController()
     private var cancellables: Set<AnyCancellable> = []
     private var lastCameraRestart = Date.distantPast
     private var choosingCamera = false
@@ -51,6 +49,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             self.perform(self.core.sample(s, now: Date(), config: self.config))
         }
         camera.onError = { [weak self] msg in self?.cameraFailed(msg) }
+        verification.onResult = { [weak self] ok in
+            guard let self else { return }
+            EventLog.write(ok ? "verification passed" : "verification cancelled or failed")
+            self.perform(ok ? self.core.verified(config: self.config) : self.core.verificationFailed())
+        }
 
         let dnc = DistributedNotificationCenter.default()
         dnc.addObserver(self, selector: #selector(screenDidLock), name: .init("com.apple.screenIsLocked"), object: nil)
@@ -86,18 +89,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             case .lockScreen:
                 System.lockScreen()
                 verifyLocked()
-            case .capturePhoto:
-                let gen = photoGeneration
-                camera.snapshot { [weak self] jpeg in
-                    guard let self, self.photoGeneration == gen else { return }
-                    self.pendingPhoto = jpeg
-                }
-            case .speakLockNotice:
+            case .startVerification:
+                verification.start(seconds: settings.lockedGraceSeconds)
+            case .endVerification:
+                verification.dismiss()
+            case .speakVerifyNotice:
                 if settings.speakWarning {
-                    System.speak("This Mac is protected. Unlock within \(settings.lockedGraceSeconds) seconds or the owner will be alerted.")
+                    System.speak("The owner has been alerted. Verify with Touch ID within \(settings.lockedGraceSeconds) seconds, or this Mac will lock.")
                 }
-            case .speakWarning:
-                if settings.speakWarning { System.speak("The owner has been alerted.") }
+            case .speakLocked:
+                if settings.speakWarning { System.speak("Not verified. This Mac is locked.") }
             case .alert(let kind): sendAlert(kind)
             }
         }
@@ -110,14 +111,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let host = System.hostName
         let (title, message): (String, String)
         switch kind {
-        case .personSat: (title, message) = ("Someone sat down at your Mac", "\(host) was locked by DeskGuard.")
-        case .cameraCovered: (title, message) = ("Camera was covered", "\(host) was locked by DeskGuard.")
-        case .keyboardUsed: (title, message) = ("Keyboard or trackpad used at your Mac", "\(host) was locked by DeskGuard.")
+        case .personSat: (title, message) = ("Someone sat down at your Mac", "\(host): asking them to verify. It locks if they can't.")
+        case .cameraCovered: (title, message) = ("Camera was covered", "\(host): asking for verification. It locks if it fails.")
+        case .keyboardUsed: (title, message) = ("Keyboard or trackpad used at your Mac", "\(host): asking them to verify. It locks if they can't.")
+        case .verified: (title, message) = ("Verified: it was you", "\(host): Touch ID or password confirmed. All clear.")
+        case .notVerified: (title, message) = ("Not verified: Mac locked", "\(host) was locked because nobody verified as the owner.")
         case .coveredWhileArming:
             (title, message) = ("DeskGuard cannot see",
                                 "The camera on \(host) has been covered since it armed, so it cannot watch. Uncover it or check the camera.")
         case .cameraLost:
-            (title, message) = ("Camera unplugged or failed", "The camera on \(host) stopped while watching. The Mac was locked.")
+            (title, message) = ("Camera unplugged or failed", "The camera on \(host) stopped while watching. Asking for verification.")
         case .personAtLockScreen:
             (title, message) = ("Someone is at your locked Mac",
                                 "A person has been at the lock screen of \(host) for \(settings.lockedGraceSeconds)s.")
@@ -133,10 +136,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 EventLog.write("alert \(kind) photo=\(jpeg != nil): \(status)")
             }
         }
-        if let photo = pendingPhoto, kind.withPhoto {
-            pendingPhoto = nil
-            send(photo)
-        } else if kind.withPhoto {
+        if kind.withPhoto {
             camera.snapshot(send)
         } else {
             send(nil)
@@ -221,7 +221,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
-    @objc private func disarm() { perform(core.disarm(config: config)) }
+    /// Not available while verifying: the menu bar is hidden then, and only Touch ID/password may end it.
+    @objc private func disarm() {
+        guard core.mode != .verifying else { return }
+        perform(core.disarm(config: config))
+    }
 
     @objc private func screenDidLock() {
         EventLog.write("screen locked")
@@ -245,8 +249,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             return
         }
         EventLog.write("screen unlocked")
-        pendingPhoto = nil
-        photoGeneration += 1
         perform(core.screenDidUnlock(idle: System.idleSeconds(), config: config))
     }
 
@@ -261,11 +263,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     /// Quitting while armed is reported, and a pending alert is sent first.
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        guard core.mode == .watching || core.mode == .alarm else { return .terminateNow }
+        guard [.watching, .verifying, .alarm].contains(core.mode) else { return .terminateNow }
         EventLog.write("quit while \(core.mode)")
-        let title = core.pendingAlert != nil ? "DeskGuard was quit during an alarm" : "DeskGuard was quit while armed"
+        let title = core.mode == .watching ? "DeskGuard was quit while armed" : "DeskGuard was quit during an alarm"
         Notifier.send(title: title, message: "\(System.hostName) is no longer protected.",
-                      image: pendingPhoto) { status in
+                      image: nil) { status in
             EventLog.write("quit alert: \(status)")
             sender.reply(toApplicationShouldTerminate: true)
         }
@@ -292,9 +294,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         case .waitingForLeave:
             return core.lastSampleBlocked ? "Armed: camera looks covered" : "Armed: waiting for you to leave"
         case .watching: return "Watching"
-        case .alarm:
-            return core.pendingAlert != nil ? "Locked: unlock within \(settings.lockedGraceSeconds)s to cancel the alert"
-                                            : "Alarm sent, screen locked"
+        case .verifying: return "Alert sent: waiting for Touch ID or password"
+        case .alarm: return "Not verified, screen locked"
         }
     }
 
@@ -305,7 +306,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         case .disarmed: symbol = core.cameraOn ? "eye" : "eye.slash"
         case .waitingForLeave: symbol = "hourglass"
         case .watching: symbol = "eye.fill"
-        case .alarm: symbol = "exclamationmark.triangle.fill"
+        case .verifying, .alarm: symbol = "exclamationmark.triangle.fill"
         }
         let image = NSImage(systemSymbolName: symbol, accessibilityDescription: "DeskGuard")
         image?.isTemplate = true

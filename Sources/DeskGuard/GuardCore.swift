@@ -29,26 +29,33 @@ enum AlertKind: Equatable {
     /// Covered while arming: it cannot see you leave, so it cannot protect you. Alert only, no lock.
     case coveredWhileArming
     case unlockedAfterAlert
+    /// Follow-ups to an intrusion alert: the owner proved it was them, or nobody did and it locked.
+    case verified, notVerified
 
     var withPhoto: Bool {
         switch self {
-        case .personSat, .keyboardUsed, .personAtLockScreen: return true
-        case .cameraCovered, .cameraLost, .coveredWhileLocked, .coveredWhileArming, .unlockedAfterAlert: return false
+        case .personSat, .keyboardUsed, .personAtLockScreen, .notVerified: return true
+        case .cameraCovered, .cameraLost, .coveredWhileLocked, .coveredWhileArming,
+             .unlockedAfterAlert, .verified: return false
         }
     }
 }
 
 enum GuardAction: Equatable {
-    case startCamera, stopCamera, lockScreen, speakWarning
-    /// Spoken right after the lock: tells whoever is there to unlock within the grace period.
-    case speakLockNotice
-    /// Take the photo now; it is sent with the alert that follows.
-    case capturePhoto
+    case startCamera, stopCamera, lockScreen
     case alert(AlertKind)
+    /// Cover the screens and ask for Touch ID / password; ends with verified() or verificationFailed().
+    case startVerification, endVerification
+    /// "The owner has been alerted. Verify within N seconds or this Mac will lock."
+    case speakVerifyNotice
+    /// "Not verified. This Mac is locked."
+    case speakLocked
 }
 
 struct GuardCore {
-    enum Mode: Equatable { case disarmed, waitingForLeave, watching, alarm }
+    /// verifying: the owner has been alerted and whoever is there must prove they are the owner.
+    /// alarm: verification failed, the screen is locked.
+    enum Mode: Equatable { case disarmed, waitingForLeave, watching, verifying, alarm }
 
     private(set) var mode: Mode = .disarmed
     private(set) var armedByIdle = false
@@ -66,8 +73,8 @@ struct GuardCore {
     private var lastBlockedAlert = Date.distantPast
     private var alertSentThisCycle = false
     private var lastIdle: TimeInterval?
-    /// An alarm that locked the screen; sent if nobody unlocks within the grace period.
-    private(set) var pendingAlert: (kind: AlertKind, at: Date)?
+    /// When verification started; it fails after the grace period.
+    private(set) var verifyStarted: Date?
     /// Input was seen at the lock screen; keeps the person timer running when the camera sees no one.
     private var lockedInputSeen = false
     /// One "covered while arming" alert per arming.
@@ -135,7 +142,7 @@ struct GuardCore {
         lockedInputSeen = false
     }
 
-    /// The camera failed or was unplugged. While watching, that is tampering: lock and alert.
+    /// The camera failed or was unplugged. While watching, that is tampering: alert and verify.
     mutating func cameraLost(now: Date) -> [GuardAction] {
         guard mode == .watching, !screenLocked else { return [] }
         return triggerAlarm(.cameraLost, now: now)
@@ -150,18 +157,14 @@ struct GuardCore {
         let inputHappened = lastIdle.map { idle + 0.3 < $0 } ?? false   // idle counter went back down
         lastIdle = idle
 
-        if let p = pendingAlert, now.timeIntervalSince(p.at) >= config.lockedGraceSeconds {
-            // Nobody unlocked in time: it was not the owner.
-            pendingAlert = nil
-            alertSentThisCycle = true
-            lastLockedPersonAlert = now   // this alert already covers the lock-screen alerts
-            lastBlockedAlert = now
-            return [.alert(p.kind), .speakWarning]
+        if mode == .verifying, let started = verifyStarted,
+           now.timeIntervalSince(started) >= config.lockedGraceSeconds {
+            return verificationFailed()   // nobody proved it was them in time
         }
         if screenLocked {
             // Someone typing a password or moving the mouse at the lock screen counts as a
             // person being there, even if the camera cannot see them. The owner unlocks within grace.
-            if inputHappened && cameraOn && pendingAlert == nil && lockedPersonSince == nil {
+            if inputHappened && cameraOn && mode != .alarm && lockedPersonSince == nil {
                 lockedPersonSince = now
                 lockedInputSeen = true
             }
@@ -183,8 +186,8 @@ struct GuardCore {
             if armedByIdle && inputHappened { return disarm(config: config) }
         case .watching:
             if config.inputTriggers && inputHappened { return triggerAlarm(.keyboardUsed, now: now) }
-        case .alarm:
-            break
+        case .verifying, .alarm:
+            break   // typing a password while verifying is expected
         }
         return []
     }
@@ -199,7 +202,7 @@ struct GuardCore {
         let covered = config.detectBlockedCamera && s.blocked && seenClearFrame
 
         if screenLocked {
-            if pendingAlert != nil { return [] }   // decided by the grace timer in tick()
+            if mode == .alarm { return [] }   // already alerted for this intrusion
             return sampleWhileLocked(s, covered: covered, now: now, config: config)
         }
 
@@ -244,7 +247,7 @@ struct GuardCore {
             } else {
                 blockedSince = nil
             }
-        case .disarmed, .alarm:
+        case .disarmed, .verifying, .alarm:
             break
         }
         return []
@@ -278,23 +281,51 @@ struct GuardCore {
         return out
     }
 
-    /// Locks at once and takes the photo. The phone alert and spoken warning wait for the
-    /// grace period, so the owner coming back and unlocking does not cause a false alert.
+    /// Alerts the owner at once (with a photo where useful), then asks whoever is at the Mac to
+    /// verify with Touch ID or the password. Locks if that fails or times out.
     private mutating func triggerAlarm(_ kind: AlertKind, now: Date) -> [GuardAction] {
-        guard mode != .alarm else { return [] }
+        guard mode == .watching else { return [] }
+        mode = .verifying
+        verifyStarted = now
+        alertSentThisCycle = true
+        lastLockedPersonAlert = now   // the lock-screen alerts would repeat this one
+        lastBlockedAlert = now
+        return [.alert(kind), .startVerification, .speakVerifyNotice]
+    }
+
+    // MARK: Verification
+
+    /// Touch ID, password or Apple Watch confirmed the owner: stand down.
+    mutating func verified(config: GuardConfig) -> [GuardAction] {
+        guard mode == .verifying else { return [] }
+        verifyStarted = nil
+        alertSentThisCycle = false
+        return [.endVerification, .alert(.verified)] + disarm(config: config)
+    }
+
+    /// Cancelled, failed or timed out: lock.
+    mutating func verificationFailed() -> [GuardAction] {
+        guard mode == .verifying else { return [] }
         mode = .alarm
-        pendingAlert = (kind, now)
-        return kind.withPhoto ? [.capturePhoto, .lockScreen, .speakLockNotice] : [.lockScreen, .speakLockNotice]
+        verifyStarted = nil
+        return [.endVerification, .lockScreen, .alert(.notVerified), .speakLocked]
     }
 
     // MARK: Screen lock
 
     mutating func screenDidLock(config: GuardConfig) -> [GuardAction] {
+        var out: [GuardAction] = []
+        if mode == .verifying {
+            // Locked before verifying (e.g. Ctrl+Cmd+Q): safe state reached, stop asking.
+            mode = .alarm
+            verifyStarted = nil
+            out.append(.endVerification)
+        }
         screenLocked = true
         lockedPersonSince = nil
         lockedInputSeen = false
         blockedSince = nil
-        return updateCamera(config)
+        return out + updateCamera(config)
     }
 
     /// Unlocking (password, Touch ID or Apple Watch) proves the owner is back, so it disarms.
@@ -303,7 +334,7 @@ struct GuardCore {
         var out: [GuardAction] = []
         if alertSentThisCycle { out.append(.alert(.unlockedAfterAlert)) }
         alertSentThisCycle = false
-        pendingAlert = nil   // unlocked within the grace period: it was the owner
+        verifyStarted = nil
         lastIdle = idle
         return out + disarm(config: config)
     }

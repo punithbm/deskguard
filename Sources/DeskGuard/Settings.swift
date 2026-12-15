@@ -171,7 +171,7 @@ struct SettingsView: View {
                 Toggle("Arm automatically when idle", isOn: $s.autoArmOnIdle)
                 Stepper("Idle time: \(s.idleMinutes) min", value: $s.idleMinutes, in: 1...30)
                 Toggle("Watch the lock screen while locked", isOn: $s.watchWhenLocked)
-                Stepper("Grace before alerting: \(s.lockedGraceSeconds) s (time to unlock if it's you)",
+                Stepper("Time to verify it's you: \(s.lockedGraceSeconds) s",
                         value: $s.lockedGraceSeconds, in: 3...60)
             }
             Section("Triggers") {
