@@ -8,6 +8,9 @@ struct FrameSample: Equatable {
     var person: Bool
     /// The frame is dark and flat: lens covered or taped.
     var blocked: Bool
+    /// Someone sitting at the Mac: a close face, roughly centred, facing the screen.
+    /// Stricter than `person`, so people walking past do not lock the Mac.
+    var seated: Bool = false
 }
 
 struct GuardConfig {
@@ -51,7 +54,8 @@ struct GuardCore {
     private(set) var cameraOn = false
     private(set) var lastSampleBlocked = false
 
-    private var recentPerson: [Bool] = []
+    private var seatedSince: Date?
+    private var seatedMisses = 0
     private var noPersonSince: Date?
     private var blockedSince: Date?
     private var seenClearFrame = false
@@ -68,6 +72,8 @@ struct GuardCore {
     private var armingCoveredAlerted = false
 
     static let leaveSeconds: Double = 3
+    /// How long someone must be seated before it locks. Walking past takes less.
+    static let seatedSeconds: Double = 2
     static let coveredSeconds: Double = 3
     static let lockedCoveredSeconds: Double = 5
     static let armingCoveredSeconds: Double = 10
@@ -112,8 +118,13 @@ struct GuardCore {
         return []
     }
 
+    private mutating func resetSeated() {
+        seatedSince = nil
+        seatedMisses = 0
+    }
+
     private mutating func resetDetection() {
-        recentPerson = []
+        resetSeated()
         noPersonSince = nil
         blockedSince = nil
         seenClearFrame = false
@@ -207,14 +218,22 @@ struct GuardCore {
                 if noPersonSince == nil { noPersonSince = now }
                 if now.timeIntervalSince(noPersonSince!) >= Self.leaveSeconds {
                     mode = .watching
-                    recentPerson = []
+                    resetSeated()
                     blockedSince = nil
                 }
             }
         case .watching:
-            recentPerson.append(s.person)
-            if recentPerson.count > 3 { recentPerson.removeFirst() }
-            if recentPerson.filter({ $0 }).count >= 2 { return triggerAlarm(.personSat, now: now) }
+            if s.seated {
+                if seatedSince == nil { seatedSince = now }
+                seatedMisses = 0
+                if now.timeIntervalSince(seatedSince!) >= Self.seatedSeconds {
+                    return triggerAlarm(.personSat, now: now)
+                }
+            } else {
+                // One missed frame (a blink, a head turn) does not restart the timer; two do.
+                seatedMisses += 1
+                if seatedMisses >= 2 { seatedSince = nil }
+            }
             if covered {
                 if blockedSince == nil { blockedSince = now }
                 if now.timeIntervalSince(blockedSince!) >= Self.coveredSeconds {

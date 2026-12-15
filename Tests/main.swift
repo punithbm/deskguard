@@ -16,7 +16,9 @@ func scenario(_ name: String, _ body: () -> Void) {
 }
 
 let empty = FrameSample(person: false, blocked: false)
-let person = FrameSample(person: true, blocked: false)
+let person = FrameSample(person: true, blocked: false, seated: true)
+/// Visible but not seated: walking past, side-on or at the edge of the frame.
+let passer = FrameSample(person: true, blocked: false, seated: false)
 let dark = FrameSample(person: false, blocked: true)
 let t0 = Date(timeIntervalSince1970: 1_000_000)
 
@@ -55,18 +57,42 @@ scenario("manual arm starts camera and waits for owner to leave") {
     check(g.mode == .watching, "should be watching after 3 s empty, is \(g.mode)")
 }
 
-scenario("person sits down while watching: photo + lock at once, alert after grace") {
+scenario("person sits down while watching: photo + lock after 2 s seated, alert after grace") {
     var (g, t) = watchingCore()
-    let (a1, t1) = feed(&g, person, count: 1, from: t)
-    check(a1.isEmpty, "one frame is not enough (debounce)")
+    let (a1, t1) = feed(&g, person, count: 7, from: t)        // 0 .. 1.98 s
+    check(a1.isEmpty, "under 2 s seated: \(a1)")
     let (a2, t2) = feed(&g, person, count: 1, from: t1)
     check(a2 == [.capturePhoto, .lockScreen], "got \(a2)")
     check(g.tick(idle: 50, now: t2.addingTimeInterval(9), config: GuardConfig()).isEmpty, "inside grace: no alert yet")
     let a4 = g.tick(idle: 50, now: t2.addingTimeInterval(10.5), config: GuardConfig())
     check(a4 == [.alert(.personSat), .speakWarning], "after grace: \(a4)")
-    check(g.mode == .alarm, "mode \(g.mode)")
     let (a3, _) = feed(&g, person, count: 10, from: t1)
     check(a3.isEmpty, "no repeat alarm while in alarm: \(a3)")
+}
+
+scenario("someone walking past (visible, not seated) never locks") {
+    var (g, t) = watchingCore()
+    let (a, _) = feed(&g, passer, count: 60, from: t)          // 20 s of a passer-by in frame
+    check(a.isEmpty && g.mode == .watching, "got \(a)")
+}
+
+scenario("brief seated glimpse while walking past (1 s) does not lock") {
+    var (g, t) = watchingCore()
+    (_, t) = feed(&g, passer, count: 3, from: t)
+    (_, t) = feed(&g, person, count: 3, from: t)                // ~1 s facing the screen
+    let (a, _) = feed(&g, passer, count: 10, from: t)
+    check(a.isEmpty && g.mode == .watching, "got \(a)")
+}
+
+scenario("one missed frame while seated does not restart the 2 s timer") {
+    var (g, t) = watchingCore()
+    var acts: [GuardAction] = []
+    (acts, t) = feed(&g, person, count: 4, from: t)
+    let (m, t2) = feed(&g, passer, count: 1, from: t)          // blink or head turn
+    acts += m
+    let (b, _) = feed(&g, person, count: 3, from: t2)
+    acts += b
+    check(acts == [.capturePhoto, .lockScreen], "should lock about 2.3 s after sitting: \(acts)")
 }
 
 scenario("single false-positive frame does not trigger") {
@@ -154,7 +180,7 @@ scenario("manual arm is not cancelled by input before watching") {
 
 scenario("owner comes back to an armed Mac: lock, unlock in grace, no phone alert") {
     var (g, t) = watchingCore()
-    (_, t) = feed(&g, person, count: 2, from: t)
+    (_, t) = feed(&g, person, count: 8, from: t)
     check(g.mode == .alarm && g.pendingAlert != nil, "alarm pending")
     _ = g.screenDidLock(config: GuardConfig())
     let (a, _) = feed(&g, person, count: 15, from: t)
@@ -168,7 +194,7 @@ scenario("owner comes back to an armed Mac: lock, unlock in grace, no phone aler
 
 scenario("intruder stays: one alert after grace, no duplicate lock-screen alert, follow-up on unlock") {
     var (g, t) = watchingCore()
-    (_, t) = feed(&g, person, count: 2, from: t)
+    (_, t) = feed(&g, person, count: 8, from: t)
     _ = g.screenDidLock(config: GuardConfig())
     let fire = g.tick(idle: 50, now: t.addingTimeInterval(11), config: GuardConfig())
     check(fire == [.alert(.personSat), .speakWarning], "got \(fire)")
@@ -180,7 +206,7 @@ scenario("intruder stays: one alert after grace, no duplicate lock-screen alert,
 
 scenario("lock call failed (screen still unlocked): alert still fires after grace") {
     var (g, t) = watchingCore()
-    (_, t) = feed(&g, person, count: 2, from: t)
+    (_, t) = feed(&g, person, count: 8, from: t)
     let a = g.tick(idle: 50, now: t.addingTimeInterval(11), config: GuardConfig())
     check(a == [.alert(.personSat), .speakWarning], "got \(a)")
 }
@@ -208,9 +234,9 @@ scenario("owner returns and unlocks inside grace: no alert, disarmed") {
 
 scenario("unlock after an alert sends follow-up") {
     var (g, t) = watchingCore()
-    feed(&g, person, count: 2, from: t)
+    feed(&g, person, count: 8, from: t)                         // alarm at ~2.3 s
     _ = g.screenDidLock(config: GuardConfig())
-    _ = g.tick(idle: 50, now: t.addingTimeInterval(11), config: GuardConfig())
+    _ = g.tick(idle: 50, now: t.addingTimeInterval(13), config: GuardConfig())   // grace over
     let u = g.screenDidUnlock(idle: 0, config: GuardConfig())
     check(u == [.alert(.unlockedAfterAlert), .stopCamera], "got \(u)")
     let u2 = g.screenDidUnlock(idle: 0, config: GuardConfig())

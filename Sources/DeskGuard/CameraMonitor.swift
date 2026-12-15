@@ -132,6 +132,7 @@ final class CameraMonitor: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
         let blocked = (mean < 25 && sd < 12) || sd < 4
 
         let faces = VNDetectFaceRectanglesRequest()
+        faces.revision = VNDetectFaceRectanglesRequestRevision3   // reports head yaw
         let bodies = VNDetectHumanRectanglesRequest()
         bodies.upperBodyOnly = true
         try? VNImageRequestHandler(cvPixelBuffer: pb, orientation: .up).perform([faces, bodies])
@@ -141,7 +142,14 @@ final class CameraMonitor: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
         let closeFace = faceBoxes.contains { $0.width > 0.10 }
         let closeBody = (bodies.results ?? []).contains { $0.confidence > 0.6 && $0.boundingBox.height > 0.35 }
         let faceArea = faceBoxes.map { Double($0.width * $0.height) }.max() ?? 0
-        return (FrameSample(person: closeFace || closeBody, blocked: blocked), faceArea)
+        // Seated: close, roughly centred, and facing the screen (a 3/4 view counts, a profile
+        // does not). Someone walking past is usually at the edge, side-on, or too brief.
+        let seated = (faces.results ?? []).contains { f in
+            let b = f.boundingBox
+            let facing = abs(f.yaw?.doubleValue ?? 0) <= 0.8   // about 45 degrees
+            return b.width > 0.10 && b.midX > 0.12 && b.midX < 0.88 && facing
+        }
+        return (FrameSample(person: closeFace || closeBody, blocked: blocked, seated: seated), faceArea)
     }
 
     /// Mean and standard deviation of the luma plane, sampled on an 8 px grid.
