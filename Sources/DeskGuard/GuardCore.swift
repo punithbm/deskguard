@@ -40,6 +40,8 @@ enum AlertKind: Equatable {
 
 enum GuardAction: Equatable {
     case startCamera, stopCamera, lockScreen, speakWarning
+    /// Spoken right after the lock: tells whoever is there to unlock within the grace period.
+    case speakLockNotice
     /// Take the photo now; it is sent with the alert that follows.
     case capturePhoto
     case alert(AlertKind)
@@ -282,7 +284,7 @@ struct GuardCore {
         guard mode != .alarm else { return [] }
         mode = .alarm
         pendingAlert = (kind, now)
-        return kind.withPhoto ? [.capturePhoto, .lockScreen] : [.lockScreen]
+        return kind.withPhoto ? [.capturePhoto, .lockScreen, .speakLockNotice] : [.lockScreen, .speakLockNotice]
     }
 
     // MARK: Screen lock

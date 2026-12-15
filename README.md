@@ -18,7 +18,8 @@ your phone.
 It does not recognise faces. Any person who sits down makes it lock the Mac, you included.
 Your unlock is the identity check: Touch ID, password or Apple Watch.
 
-- Unlock within the grace period (default 10 s): nothing is sent, DeskGuard disarms.
+- At the lock it says "This Mac is protected. Unlock within 10 seconds or the owner will be alerted."
+- Unlock within the grace period (default 10 s, up to 60): nothing is sent, DeskGuard disarms.
 - Nobody unlocks in time: the alert goes out with the photo taken when they sat down.
 - Someone unlocks after an alert: a follow-up "Mac unlocked after an alert" is sent.
 
@@ -27,7 +28,7 @@ stateDiagram-v2
     Disarmed --> WaitingForLeave: Arm now / idle 2 min
     WaitingForLeave --> Disarmed: input (idle-armed only)
     WaitingForLeave --> Watching: nobody in frame for 3 s
-    Watching --> Alarm: person in 2 of 3 frames / camera covered 3 s / camera unplugged / keyboard or trackpad
+    Watching --> Alarm: someone seated 2 s / camera covered 3 s / camera unplugged / keyboard or trackpad
     Alarm --> Disarmed: unlock within grace (no alert)
     Alarm --> Alerted: grace expires (photo to phone, spoken warning)
     Alerted --> Disarmed: unlock (follow-up alert)
@@ -52,13 +53,24 @@ the desk at that moment) and keeps the one that sees your face best. It tests ag
 cameras are plugged in or out. iPhone Continuity Camera is skipped because the phone moves
 with you. You can also pick a camera in Settings.
 
-## Install
+## Download
+
+Get `DeskGuard-<version>.dmg` from [Releases](https://github.com/punithbm/deskguard/releases),
+open it and drag DeskGuard into Applications.
+
+The app is not notarized (that needs a paid Apple Developer ID), so the first time you open it
+macOS says it cannot verify the developer. Click Done, then go to System Settings > Privacy &
+Security, scroll down and click **Open Anyway** next to DeskGuard. Only once. If you prefer, build it
+yourself from source as below; the `.sha256` file next to the DMG lets you check the download.
+
+## Build from source
 
 Requires the Xcode Command Line Tools (`xcode-select --install`).
 
 ```
 ./build.sh install     # build, copy to /Applications, start
 ./test.sh              # state machine tests
+./release.sh           # ad-hoc signed DMG for distribution in build/
 ```
 
 On first arm, macOS asks for camera access. Turn on **Open at login** in the menu bar menu.
@@ -87,7 +99,8 @@ Failed sends wait for the network and retry for about 15 minutes.
 
 | Threat | Handling |
 |---|---|
-| Person sits at the unlocked Mac | Locks within about a second, alert after grace period |
+| Person sits at the unlocked Mac | Locks after 2 s seated (facing the screen, centred), alert after grace period |
+| People walking past | Ignored: side-on, at the frame edge, or there for under 2 s |
 | Typing out of camera view | Any keyboard or trackpad input while watching locks |
 | Camera covered or unplugged | Locks and alerts; covered at arming time sends a warning |
 | Quitting DeskGuard while armed | Sends an alert (and any pending one) before exiting |

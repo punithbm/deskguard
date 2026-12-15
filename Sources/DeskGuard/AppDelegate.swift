@@ -92,8 +92,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     guard let self, self.photoGeneration == gen else { return }
                     self.pendingPhoto = jpeg
                 }
+            case .speakLockNotice:
+                if settings.speakWarning {
+                    System.speak("This Mac is protected. Unlock within \(settings.lockedGraceSeconds) seconds or the owner will be alerted.")
+                }
             case .speakWarning:
-                if settings.speakWarning { System.speak("Warning. This Mac is protected. The owner has been alerted.") }
+                if settings.speakWarning { System.speak("The owner has been alerted.") }
             case .alert(let kind): sendAlert(kind)
             }
         }

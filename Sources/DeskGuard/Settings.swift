@@ -177,7 +177,7 @@ struct SettingsView: View {
             Section("Triggers") {
                 Toggle("Keyboard or trackpad use while armed", isOn: $s.inputTriggers)
                 Toggle("Camera covered while armed", isOn: $s.detectBlockedCamera)
-                Toggle("Speak a warning out loud", isOn: $s.speakWarning)
+                Toggle("Speak a warning when it locks", isOn: $s.speakWarning)
             }
             HStack {
                 Button("Save") { save() }

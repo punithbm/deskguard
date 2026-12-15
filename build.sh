@@ -33,7 +33,7 @@ SIGN_ID="${SIGN_ID:-$(security find-identity -p codesigning -v \
 codesign --force --options runtime --entitlements Resources/DeskGuard.entitlements \
   --sign "${SIGN_ID:--}" "$APP"
 codesign --verify --strict "$APP"
-[[ -n "$SIGN_ID" ]] && SIGNED="developer identity" || SIGNED="ad-hoc"
+[[ -n "$SIGN_ID" && "$SIGN_ID" != "-" ]] && SIGNED="developer identity" || SIGNED="ad-hoc"
 echo "Built $APP (signed: $SIGNED, hardened runtime)"
 
 if [[ "${1:-}" == "install" ]]; then

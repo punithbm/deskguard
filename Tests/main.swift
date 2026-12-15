@@ -62,7 +62,7 @@ scenario("person sits down while watching: photo + lock after 2 s seated, alert 
     let (a1, t1) = feed(&g, person, count: 7, from: t)        // 0 .. 1.98 s
     check(a1.isEmpty, "under 2 s seated: \(a1)")
     let (a2, t2) = feed(&g, person, count: 1, from: t1)
-    check(a2 == [.capturePhoto, .lockScreen], "got \(a2)")
+    check(a2 == [.capturePhoto, .lockScreen, .speakLockNotice], "got \(a2)")
     check(g.tick(idle: 50, now: t2.addingTimeInterval(9), config: GuardConfig()).isEmpty, "inside grace: no alert yet")
     let a4 = g.tick(idle: 50, now: t2.addingTimeInterval(10.5), config: GuardConfig())
     check(a4 == [.alert(.personSat), .speakWarning], "after grace: \(a4)")
@@ -92,7 +92,7 @@ scenario("one missed frame while seated does not restart the 2 s timer") {
     acts += m
     let (b, _) = feed(&g, person, count: 3, from: t2)
     acts += b
-    check(acts == [.capturePhoto, .lockScreen], "should lock about 2.3 s after sitting: \(acts)")
+    check(acts == [.capturePhoto, .lockScreen, .speakLockNotice], "should lock about 2.3 s after sitting: \(acts)")
 }
 
 scenario("single false-positive frame does not trigger") {
@@ -111,7 +111,7 @@ scenario("camera covered while watching: alarm after 3 s") {
     let (a1, t1) = feed(&g, dark, count: 9, from: t)   // 0 .. 2.64 s
     check(a1.isEmpty, "not yet: \(a1)")
     let (a2, _) = feed(&g, dark, count: 2, from: t1)
-    check(a2 == [.lockScreen], "covered: lock without photo, got \(a2)")
+    check(a2 == [.lockScreen, .speakLockNotice], "covered: lock without photo, got \(a2)")
     check(g.pendingAlert?.kind == .cameraCovered, "pending covered alert")
 }
 
@@ -134,7 +134,7 @@ scenario("keyboard use while watching triggers alarm") {
     _ = g.tick(idle: 30, now: t0, config: GuardConfig())
     _ = g.tick(idle: 30.5, now: t0, config: GuardConfig())
     let a = g.tick(idle: 0.2, now: t0, config: GuardConfig())
-    check(a == [.capturePhoto, .lockScreen], "got \(a)")
+    check(a == [.capturePhoto, .lockScreen, .speakLockNotice], "got \(a)")
     check(g.pendingAlert?.kind == .keyboardUsed, "pending keyboard alert")
 }
 
@@ -324,7 +324,7 @@ scenario("owner types password at lock screen and unlocks in grace: no alert") {
 scenario("camera unplugged while watching: lock and alert (no photo)") {
     var (g, t) = watchingCore()
     let a = g.cameraLost(now: t)
-    check(a == [.lockScreen] && g.pendingAlert?.kind == .cameraLost, "got \(a)")
+    check(a == [.lockScreen, .speakLockNotice] && g.pendingAlert?.kind == .cameraLost, "got \(a)")
     let fire = g.tick(idle: 50, now: t.addingTimeInterval(11), config: GuardConfig())
     check(fire == [.alert(.cameraLost), .speakWarning], "got \(fire)")
     t = t0
