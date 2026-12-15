@@ -135,3 +135,7 @@ ntfy round trip. Do not use it as your installed copy.
 | `System.swift`, `EventLog.swift` | Lock, idle time, sleep assertion, log |
 
 Swift 5 language mode; strict concurrency checking is not enabled yet.
+
+## License
+
+MIT. See [LICENSE](LICENSE).
