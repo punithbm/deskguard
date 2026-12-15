@@ -124,6 +124,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 verification.start(seconds: settings.lockedGraceSeconds)
             case .endVerification:
                 verification.dismiss()
+                System.stopSpeaking()   // verified (or locked): stop the warning mid-sentence
             case .speakVerifyNotice:
                 if settings.speakWarning {
                     System.speak("The owner has been alerted. Verify with Touch ID within \(settings.lockedGraceSeconds) seconds, or this Mac will lock.")

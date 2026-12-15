@@ -39,8 +39,20 @@ enum System {
         CGDisplayIsAsleep(CGMainDisplayID()) != 0
     }
 
+    /// The warning being spoken, so it can be cut off (for example the moment Touch ID succeeds).
+    private static var speech: Process?
+
     static func speak(_ text: String) {
-        run("/usr/bin/say", [text])
+        stopSpeaking()
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/usr/bin/say")
+        p.arguments = [text]
+        if (try? p.run()) != nil { speech = p }
+    }
+
+    static func stopSpeaking() {
+        if let p = speech, p.isRunning { p.terminate() }
+        speech = nil
     }
 
     /// Cached: Host.current() can block for seconds on some networks.
