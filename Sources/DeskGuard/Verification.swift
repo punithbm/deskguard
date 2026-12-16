@@ -65,8 +65,17 @@ final class VerificationController {
                 self.log("verification: auth UI \(id) came forward (allowed)")
                 return
             }
-            self.log("verification: \(id) came to the front; locking")
-            self.report(false)
+            // Closing the password prompt hands focus back to the previous app a moment before the
+            // "password accepted" result arrives. So: pull the cover back in front and give a
+            // pending result 1.5 s; if none arrives, lock.
+            self.log("verification: \(id) came to the front; waiting 1.5 s for a pending result")
+            NSApp.activate()
+            self.windows.first?.makeKeyAndOrderFront(nil)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
+                guard let self, self.active else { return }   // verified (or ended) meanwhile
+                self.log("verification: no result after \(id) came forward; locking")
+                self.report(false)
+            }
         }
         prompt()
     }
