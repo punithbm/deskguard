@@ -38,6 +38,8 @@ enum AlertKind: Equatable {
     case personSat, personLingering, cameraCovered, keyboardUsed, cameraLost
     /// The camera was covered and DeskGuard moved to another one with a clear view.
     case cameraSwitched
+    /// No camera picture after arming (permission off, camera busy or broken): keyboard only.
+    case cameraUnavailable
     case personAtLockScreen, coveredWhileLocked
     /// Covered while arming: it cannot see you leave, so it cannot protect you. Alert only, no lock.
     case coveredWhileArming
@@ -50,7 +52,7 @@ enum AlertKind: Equatable {
         switch self {
         case .notVerified, .unlockedAfterAlert: return 5       // nobody proved it was you
         case .verified: return 1                               // all clear (not pushed: see AppDelegate.sendAlert)
-        case .coveredWhileArming, .cameraSwitched: return 3
+        case .coveredWhileArming, .cameraSwitched, .cameraUnavailable: return 3
         default: return 4                                      // someone is there: check it
         }
     }
@@ -59,7 +61,7 @@ enum AlertKind: Equatable {
         switch self {
         case .personSat, .personLingering, .keyboardUsed, .personAtLockScreen, .notVerified, .cameraSwitched: return true
         case .cameraCovered, .cameraLost, .coveredWhileLocked, .coveredWhileArming,
-             .unlockedAfterAlert, .verified: return false
+             .unlockedAfterAlert, .verified, .cameraUnavailable: return false
         }
     }
 }
@@ -104,6 +106,14 @@ struct GuardCore {
     private var lastBlockedAlert = Date.distantPast
     private var alertSentThisCycle = false
     private var lastIdle: TimeInterval?
+    private var lastTickAt: Date?
+    /// When the camera was asked to start, and whether any frame has arrived since.
+    private var cameraStartedAt: Date?
+    private var frameSinceStart = false
+    /// Watching with keyboard and trackpad only, because the camera gives no picture.
+    private(set) var keyboardOnly = false
+    /// No picture this long after arming means the camera is unavailable.
+    static let noCameraSeconds: Double = 30
     /// When verification started; it fails after the grace period.
     private(set) var verifyStarted: Date?
     /// Set while trying another camera after the current one was covered.
@@ -129,8 +139,10 @@ struct GuardCore {
     // MARK: Arming
 
     mutating func arm(byIdle: Bool, config: GuardConfig) -> [GuardAction] {
-        guard mode == .disarmed, config.cameraAuthorized else { return [] }
+        // Without camera permission it still arms: the no-picture fallback watches the keyboard.
+        guard mode == .disarmed else { return [] }
         armedByIdle = byIdle
+        keyboardOnly = false
         alertSentThisCycle = false
         armingCoveredAlerted = false
         mode = .waitingForLeave
@@ -140,6 +152,7 @@ struct GuardCore {
 
     mutating func disarm(config: GuardConfig) -> [GuardAction] {
         mode = .disarmed
+        keyboardOnly = false
         armedByIdle = false
         return updateCamera(config)
     }
@@ -155,6 +168,8 @@ struct GuardCore {
         if want && !cameraOn {
             cameraOn = true
             resetDetection()
+            cameraStartedAt = lastTickAt
+            frameSinceStart = false
             return [.startCamera]
         }
         if !want && cameraOn {
@@ -188,7 +203,8 @@ struct GuardCore {
 
     /// The camera failed or was unplugged. While watching, that is tampering: alert and verify.
     mutating func cameraLost(now: Date) -> [GuardAction] {
-        guard mode == .watching, !screenLocked else { return [] }
+        // Already in keyboard-only mode: the camera retrying and failing is expected, not tampering.
+        guard mode == .watching, !screenLocked, !keyboardOnly else { return [] }
         return triggerAlarm(.cameraLost, now: now)
     }
 
@@ -206,6 +222,17 @@ struct GuardCore {
     mutating func tick(idle: TimeInterval, now: Date, config: GuardConfig) -> [GuardAction] {
         let inputHappened = lastIdle.map { idle + 0.3 < $0 } ?? false   // idle counter went back down
         lastIdle = idle
+        lastTickAt = now
+        if cameraOn, cameraStartedAt == nil { cameraStartedAt = now }
+
+        // No camera picture long after arming: don't sit waiting for a picture that never comes.
+        if mode == .waitingForLeave, !screenLocked, !frameSinceStart, let started = cameraStartedAt,
+           now.timeIntervalSince(started) >= Self.noCameraSeconds {
+            mode = .watching
+            keyboardOnly = true
+            alertSentThisCycle = true
+            return [.alert(.cameraUnavailable)]
+        }
 
         if mode == .verifying, let started = verifyStarted,
            now.timeIntervalSince(started) >= config.lockedGraceSeconds {
@@ -250,6 +277,8 @@ struct GuardCore {
 
     mutating func sample(_ s: FrameSample, now: Date, config: GuardConfig) -> [GuardAction] {
         guard cameraOn else { return [] }
+        frameSinceStart = true
+        if keyboardOnly { keyboardOnly = false }   // the camera is back: watch normally again
         lastSampleBlocked = s.blocked
         if !s.blocked { seenClearFrame = true }
         // A room that was dark from the start is not "covered"; only a change from a clear picture is.

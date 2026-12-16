@@ -55,10 +55,16 @@ the display still turns off. Closing the lid sleeps the Mac and stops the camera
 
 ## Cameras
 
-With several cameras connected, Automatic tests each one when you press Arm now (you are at
-the desk at that moment) and keeps the one that sees your face best. It tests again when
-cameras are plugged in or out. iPhone Continuity Camera is skipped because the phone moves
-with you. You can also pick a camera in Settings.
+With several cameras connected, Automatic tests each one for about 3 seconds and keeps the one
+that sees your face best. It tests when a camera is plugged in or removed (if you used the Mac in
+the last minute, so you are in view), when DeskGuard starts, and before arming if the cameras
+changed since the last test. iPhone Continuity Camera is skipped because the phone moves with
+you. You can also pick a camera in Settings.
+
+Other apps (Zoom, FaceTime) can use the camera at the same time. If DeskGuard gets no picture
+within 30 s of arming (camera permission off, or a camera that will not open), it sends one
+"Camera unavailable" alert and watches the keyboard and trackpad only: any use asks for Touch
+ID and locks without it. Normal watching resumes when the camera comes back.
 
 ## Download
 

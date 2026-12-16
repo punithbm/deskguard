@@ -55,6 +55,9 @@ Triggers while `watching`: seated 2 s, staring 8 s (70% of frames), camera cover
 lost, any keyboard or trackpad input. Each sends the alert first, then starts verification.
 A covered camera first switches to another untried camera (`.switchCamera`, never the iPhone);
 only when none is left, or the new one shows nothing within 7 s, does it alert.
+No camera frame within 30 s of arming switches to keyboard-only watching (`keyboardOnly`, one
+`.cameraUnavailable` alert); the first frame that arrives ends it. `cameraLost` is ignored in that
+mode, since retries failing is expected there.
 
 Battery: keep the camera off unless armed, the sensor at 5 fps, analysis at 1 fps when the scene
 is empty (3 fps otherwise), and avoid per-frame work on the main thread (`config` is read on every

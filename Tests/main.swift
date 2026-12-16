@@ -178,12 +178,16 @@ scenario("auto-arm off: never arms") {
     check(g.tick(idle: 9999, now: t0, config: cfg).isEmpty && g.mode == .disarmed, "should stay disarmed")
 }
 
-scenario("no camera permission: does not arm") {
+scenario("no camera permission: still arms, falls back to keyboard-only after 30 s") {
     var g = GuardCore()
     var cfg = testConfig(); cfg.cameraAuthorized = false
-    check(g.arm(byIdle: false, config: cfg).isEmpty && g.mode == .disarmed, "should not arm")
-    check(g.tick(idle: 9999, now: t0, config: cfg).isEmpty, "idle should not arm")
-    check(g.screenDidLock(config: cfg).isEmpty, "lock should not start camera")
+    check(g.arm(byIdle: false, config: cfg) == [.startCamera] && g.mode == .waitingForLeave, "arms")
+    _ = g.tick(idle: 0, now: t0, config: cfg)
+    let a = g.tick(idle: 31, now: t0.addingTimeInterval(31), config: cfg)
+    check(a == [.alert(.cameraUnavailable)] && g.keyboardOnly, "fallback: \(a)")
+    var g2 = GuardCore()
+    _ = g2.tick(idle: 0, now: t0, config: cfg)
+    check(g2.screenDidLock(config: cfg).isEmpty, "lock screen watching still needs permission")
 }
 
 scenario("manual arm is not cancelled by input before watching") {
@@ -525,6 +529,42 @@ scenario("display turns off and a dark room goes black: not 'covered'; covering 
     (a, _) = feed(&g, dark, count: 11, from: t2)
     check(a == started(.cameraCovered), "covered later: \(a)")
     _ = t
+}
+
+scenario("no camera picture 30 s after arming: one alert, then keyboard-only watching") {
+    var g = GuardCore()
+    var acts: [GuardAction] = []
+    var t = t0
+    for i in 0..<60 { t = t0.addingTimeInterval(Double(i) * 0.5); acts += g.tick(idle: 130 + Double(i) * 0.5, now: t, config: testConfig()) }
+    check(acts == [.startCamera], "armed, no alert before 30 s: \(acts)")
+    acts = []
+    for i in 60..<64 { t = t0.addingTimeInterval(Double(i) * 0.5); acts += g.tick(idle: 130 + Double(i) * 0.5, now: t, config: testConfig()) }
+    check(acts == [.alert(.cameraUnavailable)] && g.mode == .watching && g.keyboardOnly, "fallback: \(acts)")
+    check(g.cameraLost(now: t).isEmpty, "camera retries failing is not tampering in keyboard-only mode")
+    let a = g.tick(idle: 0, now: t.addingTimeInterval(0.5), config: testConfig())
+    check(a == started(.keyboardUsed), "keyboard use asks to verify: \(a)")
+}
+
+scenario("camera comes back during keyboard-only watching: normal detection resumes") {
+    var g = GuardCore()
+    var t = t0
+    for i in 0..<64 { t = t0.addingTimeInterval(Double(i) * 0.5); _ = g.tick(idle: 130 + Double(i) * 0.5, now: t, config: testConfig()) }
+    check(g.keyboardOnly, "keyboard only")
+    let (a, _) = feed(&g, person, count: 8, from: t)
+    check(!g.keyboardOnly && a == started(.personSat), "camera back, catches someone sitting: \(a)")
+}
+
+scenario("camera working: no 'unavailable' alert") {
+    var g = GuardCore()
+    _ = g.tick(idle: 130, now: t0, config: testConfig())
+    var acts: [GuardAction] = []
+    var t = t0
+    for i in 1..<120 {
+        t = t0.addingTimeInterval(Double(i) * 0.5)
+        acts += g.sample(person, now: t, config: testConfig())
+        acts += g.tick(idle: 130 + Double(i) * 0.5, now: t, config: testConfig())
+    }
+    check(acts.isEmpty && g.mode == .waitingForLeave && !g.keyboardOnly, "got \(acts)")
 }
 
 print("\n\(passed) checks passed, \(failures) failed")

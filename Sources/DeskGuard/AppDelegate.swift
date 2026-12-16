@@ -86,12 +86,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         for name in [AVCaptureDevice.wasConnectedNotification, AVCaptureDevice.wasDisconnectedNotification] {
             NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
                 self?.refreshSpareCameras()
+                // A camera was plugged in or removed: re-pick the best one while you are still here.
+                DispatchQueue.main.asyncAfter(deadline: .now() + 5) { self?.probeIfCamerasChanged(requireActive: true) }
             }
         }
         refreshSpareCameras()
+        // Cameras may have changed while DeskGuard was not running.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak self] in self?.probeIfCamerasChanged(requireActive: true) }
         timer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
             guard let self else { return }
-            self.perform(self.core.tick(idle: System.idleSeconds(), now: Date(), config: self.config))
+            let idle = System.idleSeconds()
+            // About to auto-arm with a changed set of cameras: pick the best one first.
+            if self.core.mode == .disarmed, self.settings.autoArmOnIdle,
+               idle >= self.config.idleSeconds, self.probeIfCamerasChanged(requireActive: false) { return }
+            if self.choosingCamera && self.core.mode == .disarmed { return }
+            self.perform(self.core.tick(idle: idle, now: Date(), config: self.config))
         }
         timer?.tolerance = 0.1   // lets macOS batch wake-ups
 
@@ -174,6 +183,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         case .cameraCovered: (title, message) = ("Camera was covered", "\(host): asking for verification. It locks if it fails.")
         case .keyboardUsed: (title, message) = ("Keyboard or trackpad used at your Mac", "\(host): asking them to verify. It locks if they can't.")
         case .verified: (title, message) = ("Verified: it was you", "\(host): Touch ID or password confirmed. All clear.")
+        case .cameraUnavailable:
+            (title, message) = ("Camera unavailable",
+                                "\(host) is armed but gets no camera picture (permission off, or the camera is busy). Watching the keyboard and trackpad only.")
         case .cameraSwitched:
             (title, message) = ("Camera was covered", "\(host) switched to \(camera.deviceName.isEmpty ? "another camera" : camera.deviceName) and is still watching.")
         case .notVerified: (title, message) = ("Not verified: Mac locked", "\(host) was locked because nobody verified as the owner.")
@@ -244,6 +256,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     // MARK: Camera choice
+
+    /// Camera sets already probed automatically this session, so a probe that sees nobody is not
+    /// repeated every tick.
+    private var autoProbedKeys: Set<String> = []
+
+    /// Starts a best-camera probe if the connected cameras changed since the last choice.
+    /// `requireActive`: only if you used the Mac in the last minute (so you are in view).
+    /// Returns true while a probe is running.
+    @discardableResult
+    private func probeIfCamerasChanged(requireActive: Bool) -> Bool {
+        if choosingCamera { return true }
+        guard core.mode == .disarmed, CameraMonitor.authorized, needsCameraProbe() else { return false }
+        if requireActive && System.idleSeconds() > 60 { return false }
+        let key = Cameras.candidateSetKey()
+        guard !autoProbedKeys.contains(key) else { return false }
+        autoProbedKeys.insert(key)
+        EventLog.write("cameras changed; finding the best one")
+        chooseBestCamera { _ in }
+        return true
+    }
 
     /// Connected cameras (never the iPhone) not yet used since arming.
     private func untriedCameras() -> [AVCaptureDevice] {
