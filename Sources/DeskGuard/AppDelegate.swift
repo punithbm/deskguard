@@ -21,6 +21,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let verification = VerificationController()
     /// Cameras used or tried since arming; covering one moves to a camera not in this set.
     private var displayWasAsleep = false
+    private var waitingSince: Date?
+    private var lastWaitingLog = Date.distantPast
     /// The spoken warning, scheduled a few seconds after a trigger.
     private var pendingWarning: DispatchWorkItem?
     private static let warningDelay = 5
@@ -63,6 +65,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             if asleep && !self.displayWasAsleep { self.core.lightingChanged() }
             self.displayWasAsleep = asleep
             let actions = self.core.sample(s, now: Date(), config: self.config)
+            if self.core.mode == .waitingForLeave {
+                if self.waitingSince == nil { self.waitingSince = Date() }
+                if Date().timeIntervalSince(self.waitingSince!) > 120,
+                   Date().timeIntervalSince(self.lastWaitingLog) > 60, s.present || s.person || s.looking {
+                    self.lastWaitingLog = Date()
+                    EventLog.write(String(format: "still waiting for you to leave: face width %.3f, person %@, looking %@, close body %@",
+                                          s.faceWidth, "\(s.person)", "\(s.looking)", "\(s.present)"))
+                }
+            } else {
+                self.waitingSince = nil
+            }
             if actions.contains(.startVerification) {
                 EventLog.write(String(format: "trigger frame: face width %.3f, seated %@, looking %@, person %@",
                                       s.faceWidth, "\(s.seated)", "\(s.looking)", "\(s.person)"))

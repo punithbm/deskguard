@@ -16,9 +16,9 @@ struct FrameSample: Equatable {
     var looking: Bool = false
     /// Width of the largest face, as a share of the frame (0 if none). Logged to tune thresholds.
     var faceWidth: Double = 0
-    /// Any sign of someone: a face of any size or angle, or a body at low confidence. Used only to
-    /// decide that you have NOT left yet, so it is deliberately loose (looking down at a phone
-    /// hides the face but not the shoulders).
+    /// Someone at desk distance: a close face, or a close body even at low confidence (looking down
+    /// at a phone hides the face but not the shoulders). People further back in the room do not
+    /// count, or anyone else in the room would keep DeskGuard from ever starting to watch.
     var present: Bool = false
 }
 

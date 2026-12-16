@@ -29,6 +29,7 @@ final class CameraMonitor: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
     /// Brightness and region spread of each analysed frame, for threshold checks.
     static var debugStats: [(Double, Double)] = []
     static var debugFaceWidths: [Double] = []
+    static var debugPresentReasons: [String: Int] = [:]
     #endif
 
     static var authorized: Bool {
@@ -188,7 +189,9 @@ final class CameraMonitor: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
             bodies.upperBodyOnly = true
             try? handler.perform([bodies])
             closeBody = (bodies.results ?? []).contains { $0.confidence > 0.6 && $0.boundingBox.height > 0.35 }
-            someBody = (bodies.results ?? []).contains { $0.confidence > 0.3 && $0.boundingBox.height > 0.2 }
+            // Close but low confidence: your shoulders while you look down at your phone. Must be big
+            // in the frame: someone sitting further back in the room does not keep it from arming.
+            someBody = (bodies.results ?? []).contains { $0.confidence > 0.3 && $0.boundingBox.height > 0.35 }
         }
         let faceArea = faceBoxes.map { Double($0.width * $0.height) }.max() ?? 0
         #if DESKGUARD_SELFTEST
@@ -208,7 +211,14 @@ final class CameraMonitor: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
         // Standing at the desk is about 0.08-0.12; seated is 0.10-0.15; across the room is smaller.
         let looking = (faces.results ?? []).contains { $0.boundingBox.width > 0.08 && facing($0) }
         let faceWidth = faceBoxes.map { Double($0.width) }.max() ?? 0
-        let present = closeFace || closeBody || someBody || faceBoxes.contains { $0.width > 0.04 }
+        let present = closeFace || closeBody || someBody
+        #if DESKGUARD_SELFTEST
+        var reasons: [String] = []
+        if closeFace { reasons.append("close face") }
+        if closeBody { reasons.append("close body") }
+        if someBody && !closeBody { reasons.append("weak body") }
+        DispatchQueue.main.async { for r in reasons { CameraMonitor.debugPresentReasons[r, default: 0] += 1 } }
+        #endif
         return (FrameSample(person: closeFace || closeBody, blocked: blocked, seated: seated, looking: looking,
                             faceWidth: faceWidth, present: present), faceArea)
     }

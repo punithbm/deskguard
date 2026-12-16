@@ -69,6 +69,10 @@ final class SelfTest {
                 }
                 return
             }
+            // Use the same camera as the app (its saved automatic or manual choice).
+            let d = UserDefaults.standard
+            let manual = d.string(forKey: "cameraID") ?? ""
+            self.camera.preferredDeviceID = manual.isEmpty ? d.string(forKey: "autoCameraID") : manual
             self.camera.onSample = { self.samples.append($0) }
             self.camera.onError = { self.log("camera error: \($0)") }
             self.camera.start()
@@ -83,6 +87,8 @@ final class SelfTest {
         log("frames with a person: \(samples.filter(\.person).count)/\(n)")
         log("frames flagged covered: \(samples.filter(\.blocked).count)/\(n)")
         log("display asleep: \(System.displayAsleep())")
+        log("frames counted as 'still here': \(samples.filter(\.present).count)/\(n), seated \(samples.filter(\.seated).count), looking \(samples.filter(\.looking).count)")
+        log("  reasons: \(CameraMonitor.debugPresentReasons.sorted { $0.key < $1.key }.map { "\($0.key) \($0.value)" }.joined(separator: ", "))")
         let widths = CameraMonitor.debugFaceWidths
         if !widths.isEmpty {
             log(String(format: "largest face width per frame: %.3f-%.3f, median %.3f (seated > 0.10, staring > 0.06)",
