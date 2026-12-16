@@ -2,7 +2,7 @@
 
 A macOS menu bar app that watches your desk while you are away. If someone sits down at your
 Mac, covers the camera, unplugs it, or touches the keyboard, DeskGuard sends you a push
-notification with their photo straight away and asks them to verify with Touch ID or the
+notification straight away (with their photo, if you turn that on) and asks them to verify with Touch ID or the
 password. If they can't within 15 seconds, it locks the Mac.
 
 <p align="center"><img src="Resources/icon/icon_1024.png" width="160" alt="DeskGuard icon"></p>
@@ -20,7 +20,7 @@ the login password or Apple Watch approval is the identity check.
 
 1. Someone is seated for 2 s, or stands facing the Mac for 8 s (or types, or covers or
    unplugs the camera). People walking past do not count.
-2. Your phone gets the alert with their photo **immediately**.
+2. Your phone gets the alert **immediately** (with their photo, if photos are on).
 3. Every screen is covered with "Verify it's you" and the system Touch ID / password prompt.
    It says: "The owner has been alerted. Verify with Touch ID within 15 seconds, or this Mac
    will lock." App switching, Force Quit, logout, the Dock and the menu bar are disabled, and if
@@ -94,11 +94,13 @@ scripts hide it with a compiler VFS overlay (`toolchain-fix/`). No system files 
 1. Install **ntfy** on your phone.
 2. DeskGuard > Settings > **Generate** a topic > Save.
 3. In the ntfy app, subscribe to that exact topic on `ntfy.sh` ("Use another server" off).
-4. **Save and send test alert.** It includes a live camera photo.
+4. Optional: Settings > Privacy > **Attach a photo of the person to alerts** (off by default).
+5. **Save and send test alert.** With photos on, it includes a live camera photo.
 
-The topic works like a password: anyone who knows it can read your alerts. Photos pass through
-ntfy.sh and are cached there for about 12 hours. For full privacy, self-host ntfy and set the
-server and an access token. A Slack incoming webhook can be added for text alerts.
+The topic works like a password: anyone who knows it can read your alerts, so keep it out of
+screenshots and screen recordings. Alerts are not end-to-end encrypted: on ntfy.sh, photos are
+kept for about 12 hours at a private link that the ntfy.sh operator can see. That is why photos
+are opt-in. For full control, self-host ntfy and set the server and an access token. A Slack incoming webhook can be added for text alerts.
 
 Failed sends wait for the network and retry for about 15 minutes.
 
@@ -111,11 +113,11 @@ one notification, not two.
 
 | Threat | Handling |
 |---|---|
-| Person sits at the unlocked Mac | After 2 s seated: alert with photo, Touch ID/password check, lock after 10 s without it |
+| Person sits at the unlocked Mac | After 2 s seated: alert (photo if enabled), Touch ID/password check, lock after 15 s without it |
 | Someone standing and staring | Facing the Mac from nearby for 8 s (70% of frames): same alert and check |
 | People walking past | Ignored: side-on, at the frame edge, across the room, or facing it only briefly |
 | Typing out of camera view | Any keyboard or trackpad input while watching locks |
-| Camera covered | Switches to another connected camera (never the iPhone) and keeps watching, with a photo from it; if every camera is covered or shows nothing within 7 s: alert, verify, lock |
+| Camera covered | Switches to another connected camera (never the iPhone) and keeps watching; if every camera is covered or shows nothing within 7 s: alert, verify, lock |
 | Camera unplugged | Alert, verify, lock; covered at arming time sends a warning |
 | Quitting DeskGuard while armed | Sends an alert (and any pending one) before exiting |
 | Lock call fails | Verified after 2 s, falls back to display sleep; the alert was already sent |

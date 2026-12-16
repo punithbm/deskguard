@@ -14,6 +14,8 @@ final class Settings: ObservableObject {
     @Published var inputTriggers: Bool { didSet { d.set(inputTriggers, forKey: "inputTriggers") } }
     @Published var detectBlockedCamera: Bool { didSet { d.set(detectBlockedCamera, forKey: "detectBlockedCamera") } }
     @Published var speakWarning: Bool { didSet { d.set(speakWarning, forKey: "speakWarning") } }
+    /// Off by default: photos pass through the ntfy server unencrypted, so sending them is opt-in.
+    @Published var sendPhotos: Bool { didSet { d.set(sendPhotos, forKey: "sendPhotos") } }
     /// In the Keychain with the topic: other processes can edit UserDefaults, and a changed server
     /// would receive the topic, the token and the photos.
     @Published var ntfyServer: String
@@ -30,7 +32,7 @@ final class Settings: ObservableObject {
     private init() {
         d.register(defaults: [
             "autoArmOnIdle": true, "idleMinutes": 1, "watchWhenLocked": true, "lockedGraceSeconds": 15,
-            "inputTriggers": true, "detectBlockedCamera": true, "speakWarning": true,
+            "inputTriggers": true, "detectBlockedCamera": true, "speakWarning": true, "sendPhotos": false,
         ])
         autoArmOnIdle = d.bool(forKey: "autoArmOnIdle")
         idleMinutes = d.integer(forKey: "idleMinutes")
@@ -39,6 +41,7 @@ final class Settings: ObservableObject {
         inputTriggers = d.bool(forKey: "inputTriggers")
         detectBlockedCamera = d.bool(forKey: "detectBlockedCamera")
         speakWarning = d.bool(forKey: "speakWarning")
+        sendPhotos = d.bool(forKey: "sendPhotos")
         let storedServer = Keychain.get("ntfyServer")
         ntfyServer = storedServer.isEmpty ? "https://ntfy.sh" : storedServer
         d.removeObject(forKey: "ntfyServer")   // drop the old, unprotected copy
@@ -179,6 +182,14 @@ struct SettingsView: View {
                 Toggle("Camera covered while armed", isOn: $s.detectBlockedCamera)
                 Toggle("Speak a warning when it locks", isOn: $s.speakWarning)
             }
+            Section {
+                Toggle("Attach a photo of the person to alerts", isOn: $s.sendPhotos)
+            } header: {
+                Text("Privacy")
+            } footer: {
+                Text("Photos are not end-to-end encrypted. On ntfy.sh they are kept for about 12 hours at a private link; anyone who knows your topic can see them. Self-host ntfy for full control.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
             HStack {
                 Button("Save") { save() }
                     .keyboardShortcut(.defaultAction)
@@ -187,7 +198,7 @@ struct SettingsView: View {
             }
         }
         .formStyle(.grouped)
-        .frame(width: 520, height: 780)
+        .frame(width: 520, height: 880)
         .onAppear { cameras = Cameras.all().map { ($0.uniqueID, $0.localizedName) } }
         .padding(.bottom, 8)
     }

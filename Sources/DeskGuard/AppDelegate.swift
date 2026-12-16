@@ -180,7 +180,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 EventLog.write("alert \(kind) photo=\(jpeg != nil): \(status)")
             }
         }
-        if kind.withPhoto {
+        if kind.withPhoto && settings.sendPhotos {
             camera.snapshot(send)
         } else {
             send(nil)
@@ -420,8 +420,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let message = "This is how an alert from \(System.hostName) looks. The photo is from the camera."
         CameraMonitor.requestAccess { [weak self] ok in
             guard let self else { return }
-            guard ok else {
-                Notifier.send(title: title, message: message + " (no camera access)", image: nil) { [weak self] s in
+            guard ok, self.settings.sendPhotos else {
+                let note = ok ? " (photos are off: Settings > Privacy)" : " (no camera access)"
+                Notifier.send(title: title, message: message + note, image: nil) { [weak self] s in
                     self?.lastAlertStatus = s
                 }
                 return

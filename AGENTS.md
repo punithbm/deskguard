@@ -73,13 +73,15 @@ These are security properties. A change that weakens one needs an explicit reaso
 4. **No camera access for other processes.** Keep the hardened runtime and the single camera
    entitlement in `build.sh`. Anything that writes camera frames to disk or accepts a caller's
    output path belongs behind `#if DESKGUARD_SELFTEST`, never in a normal build.
-5. **Secrets stay in the Keychain:** ntfy server, topic, token, Slack webhook. Never log them,
+5. **Photos are opt-in** (`sendPhotos`, default off): ntfy is not end-to-end encrypted. Never
+   attach a camera image unless that setting is on.
+6. **Secrets stay in the Keychain:** ntfy server, topic, token, Slack webhook. Never log them,
    never put them in UserDefaults, never commit them.
-6. **Alerts:** HTTPS only (or `http://localhost`), no redirects, topic limited to
+7. **Alerts:** HTTPS only (or `http://localhost`), no redirects, topic limited to
    `[A-Za-z0-9_-]{1,64}`, header values ASCII-only.
-7. **Releases are ad-hoc signed** (`release.sh` forces `SIGN_ID=-`). Never ship a DMG signed with
+8. **Releases are ad-hoc signed** (`release.sh` forces `SIGN_ID=-`). Never ship a DMG signed with
    a personal development certificate: it publishes the owner's name and team ID.
-8. **People walking past must not trigger.** Changes to detection thresholds need a scenario
+9. **People walking past must not trigger.** Changes to detection thresholds need a scenario
    test for the passer-by case as well as the intruder case.
 
 ## How to change things
