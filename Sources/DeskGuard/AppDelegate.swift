@@ -21,6 +21,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let verification = VerificationController()
     /// Cameras used or tried since arming; covering one moves to a camera not in this set.
     private var displayWasAsleep = false
+    /// The spoken warning, scheduled a few seconds after a trigger.
+    private var pendingWarning: DispatchWorkItem?
+    private static let warningDelay = 5
     private var triedCameraIDs: Set<String> = [] { didSet { refreshSpareCameras() } }
     /// Cached: the config is read on every frame and tick, and camera discovery is not free.
     private var spareCameraCount = 0
@@ -130,11 +133,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 verification.start(seconds: settings.lockedGraceSeconds, withPhoto: photo)
             case .endVerification:
                 verification.dismiss()
-                System.stopSpeaking()   // verified (or locked): stop the warning mid-sentence
+                pendingWarning?.cancel()   // verified within 5 s: never spoken
+                pendingWarning = nil
+                System.stopSpeaking()      // verified (or locked): stop the warning mid-sentence
             case .speakVerifyNotice:
-                if settings.speakWarning {
-                    System.speak("The owner has been alerted. Verify with Touch ID within \(settings.lockedGraceSeconds) seconds, or this Mac will lock.")
+                // Wait 5 s: the owner usually verifies within that, so coming back to your own desk
+                // stays quiet. Anyone else hears it with the time actually left.
+                guard settings.speakWarning else { break }
+                let left = max(1, settings.lockedGraceSeconds - Self.warningDelay)
+                let work = DispatchWorkItem {
+                    System.speak("The owner has been alerted. Verify with Touch ID within \(left) seconds, or this Mac will lock.")
                 }
+                pendingWarning = work
+                DispatchQueue.main.asyncAfter(deadline: .now() + .seconds(Self.warningDelay), execute: work)
             case .speakLocked:
                 if settings.speakWarning { System.speak("Not verified. This Mac is locked.") }
             case .alert(let kind): sendAlert(kind)

@@ -22,7 +22,7 @@ the login password or Apple Watch approval is the identity check.
    unplugs the camera). People walking past do not count.
 2. Your phone gets the alert **immediately** (with their photo, if photos are on).
 3. Every screen is covered with "Verify it's you" and the system Touch ID / password prompt.
-   It says: "The owner has been alerted. Verify with Touch ID within 15 seconds, or this Mac
+   After 5 s (so you can verify quietly) it says: "The owner has been alerted. Verify with Touch ID within 10 seconds, or this Mac
    will lock." App switching, Force Quit, logout, the Dock and the menu bar are disabled, and if
    any other app comes to the front (Spotlight, a notification) it locks at once.
 4. Verified: the cover closes and DeskGuard disarms. No second notification is sent.
