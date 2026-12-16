@@ -144,8 +144,11 @@ struct SettingsView: View {
             } header: {
                 Text("Phone alerts (ntfy)")
             } footer: {
-                Text("Install the free ntfy app on your iPhone and subscribe to this topic. Anyone who knows the topic can read the alerts, so treat it like a password.")
-                    .font(.caption).foregroundStyle(.secondary)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Install the free ntfy app ([iPhone](https://apps.apple.com/app/ntfy/id1625396347) or [Android](https://play.google.com/store/apps/details?id=io.heckel.ntfy)), tap +, and subscribe to this exact topic. Anyone who knows the topic can read the alerts, so treat it like a password.")
+                    Text("[Setup guide](https://github.com/punithbm/deskguard#phone-alerts)")
+                }
+                .font(.caption).foregroundStyle(.secondary)
             }
             Section("Slack (optional, text only)") {
                 SecureField("Incoming webhook URL", text: $s.slackWebhook)

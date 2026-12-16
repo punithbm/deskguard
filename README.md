@@ -102,9 +102,12 @@ scripts hide it with a compiler VFS overlay (`toolchain-fix/`). No system files 
 
 ## Phone alerts
 
-1. Install **ntfy** on your phone.
-2. DeskGuard > Settings > **Generate** a topic > Save.
-3. In the ntfy app, subscribe to that exact topic on `ntfy.sh` ("Use another server" off).
+[ntfy](https://ntfy.sh) is a free, open source push notification app. No account needed.
+
+1. Install ntfy on your phone: [iPhone (App Store)](https://apps.apple.com/app/ntfy/id1625396347) or [Android (Google Play)](https://play.google.com/store/apps/details?id=io.heckel.ntfy).
+2. DeskGuard menu bar icon > **Settings…** > **Generate** a topic > **Save**.
+3. In the ntfy app, tap **+** and subscribe to that exact topic on `ntfy.sh` ("Use another
+   server" off). Allow notifications when the app asks.
 4. Optional: **Attach photo to alerts** in the menu bar menu, or Settings > Privacy (off by
    default).
 5. **Save and send test alert.** With photos on, it includes a live camera photo.
