@@ -2,8 +2,8 @@
 
 A macOS menu bar app that watches your desk while you are away. If someone sits down at your
 Mac, covers the camera, unplugs it, or touches the keyboard, DeskGuard sends you a push
-notification straight away (with their photo, if you turn that on) and asks them to verify with Touch ID or the
-password. If they can't within 15 seconds, it locks the Mac.
+notification straight away (with their photo, if you turn that on) and asks them to verify
+with Touch ID or the password. If they can't within 15 seconds, it locks the Mac.
 
 <p align="center"><img src="Resources/icon/icon_1024.png" width="160" alt="DeskGuard icon"></p>
 
@@ -22,21 +22,24 @@ the login password or Apple Watch approval is the identity check.
    unplugs the camera). People walking past do not count.
 2. Your phone gets the alert **immediately** (with their photo, if photos are on).
 3. Every screen is covered with "Verify it's you" and the system Touch ID / password prompt.
-   After 5 s (so you can verify quietly) it says: "The owner has been alerted. Verify with Touch ID within 10 seconds, or this Mac
-   will lock." App switching, Force Quit, logout, the Dock and the menu bar are disabled, and if
-   any other app comes to the front (Spotlight, a notification) it locks at once.
+   After 5 s (so you can verify quietly) it says: "The owner has been alerted. Verify with
+   Touch ID within 10 seconds, or this Mac will lock." App switching, Force Quit, logout, the
+   Dock and the menu bar are disabled. If any other app comes to the front (Spotlight, a
+   notification), the cover comes back and it locks unless a Touch ID or password result
+   arrives within 1.5 s.
 4. Verified: the cover closes and DeskGuard disarms. No second notification is sent.
 5. "Lock now", failed attempts or 15 s without verifying: the Mac locks and you get
    "Not verified: Mac locked". If it is later unlocked, a follow-up says so.
 
 ```mermaid
 stateDiagram-v2
-    Disarmed --> WaitingForLeave: Arm now / idle 2 min
+    Disarmed --> WaitingForLeave: Arm now / idle 1 min
     WaitingForLeave --> Disarmed: input (idle-armed only)
-    WaitingForLeave --> Watching: nobody in frame for 15 s (looking away or down does not count)
+    WaitingForLeave --> Watching: nobody at the desk for 15 s (looking away or down does not count)
+    WaitingForLeave --> Watching: no camera picture for 30 s (keyboard only, alert sent)
     Watching --> Watching: camera covered 3 s, another camera sees clearly (switches, note sent)
     Watching --> Verifying: seated 2 s / staring 8 s / every camera covered / unplugged / keyboard (alert sent)
-    Verifying --> Disarmed: Touch ID or password ("verified" sent)
+    Verifying --> Disarmed: Touch ID or password (no notification)
     Verifying --> Locked: cancel, failure, another app opened, or 15 s ("not verified" sent)
     Locked --> Disarmed: unlock (follow-up sent)
 ```
@@ -44,7 +47,9 @@ stateDiagram-v2
 ## Arming
 
 - **Automatic:** after 1 minute with no keyboard or trackpad input (1 to 30 minutes in Settings).
-  If you are still at the desk, for example reading, it sees you and keeps waiting.
+  If you are still at the desk, for example reading or looking at your phone, it sees you and
+  keeps waiting. Only someone at desk distance counts: other people further back in the room
+  do not stop it from starting to watch once you leave.
 - **Lock screen:** lock with Ctrl+Cmd+Q when you leave. DeskGuard watches the lock screen and
   alerts if a person, or typing, stays there longer than the grace period.
 - **Manual:** menu bar > Arm now.
@@ -100,13 +105,15 @@ scripts hide it with a compiler VFS overlay (`toolchain-fix/`). No system files 
 1. Install **ntfy** on your phone.
 2. DeskGuard > Settings > **Generate** a topic > Save.
 3. In the ntfy app, subscribe to that exact topic on `ntfy.sh` ("Use another server" off).
-4. Optional: Settings > Privacy > **Attach a photo of the person to alerts** (off by default).
+4. Optional: **Attach photo to alerts** in the menu bar menu, or Settings > Privacy (off by
+   default).
 5. **Save and send test alert.** With photos on, it includes a live camera photo.
 
 The topic works like a password: anyone who knows it can read your alerts, so keep it out of
 screenshots and screen recordings. Alerts are not end-to-end encrypted: on ntfy.sh, photos are
 kept for about 12 hours at a private link that the ntfy.sh operator can see. That is why photos
-are opt-in. For full control, self-host ntfy and set the server and an access token. A Slack incoming webhook can be added for text alerts.
+are opt-in. For full control, self-host ntfy and set the server and an access token. A Slack
+incoming webhook can be added for text alerts.
 
 Failed sends wait for the network and retry for about 15 minutes.
 
@@ -122,31 +129,37 @@ one notification, not two.
 | Person sits at the unlocked Mac | After 2 s seated: alert (photo if enabled), Touch ID/password check, lock after 15 s without it |
 | Someone standing and staring | Facing the Mac from nearby for 8 s (70% of frames): same alert and check |
 | People walking past | Ignored: side-on, at the frame edge, across the room, or facing it only briefly |
-| Typing out of camera view | Any keyboard or trackpad input while watching locks |
+| Typing out of camera view | Any keyboard or trackpad input while watching: alert, verify, lock |
+| No camera picture (permission off, camera busy or broken) | After 30 s: "Camera unavailable" alert, then keyboard and trackpad only; normal watching resumes when the camera returns |
 | Camera covered | Switches to another connected camera (never the iPhone) and keeps watching; if every camera is covered or shows nothing within 7 s: alert, verify, lock |
 | Camera unplugged | Alert, verify, lock; covered at arming time sends a warning |
-| Quitting DeskGuard while armed | Sends an alert (and any pending one) before exiting |
+| Quitting DeskGuard while armed | Sends an alert before exiting; during the Touch ID check it locks first |
 | Lock call fails | Verified after 2 s, falls back to display sleep; the alert was already sent |
 | Using the Mac during the 15 s check | Cover on every display above other apps' always-on-top windows; app switching, Force Quit, logout, Dock and menu bar disabled; any other app coming forward, or quitting DeskGuard, locks at once |
-| Lights turned off while away | Not treated as a covered camera: a dark room still has structure; a black frame with the display asleep is ignored |
-| Faked "screen unlocked" notification | Ignored unless the window server reports the session unlocked |
+| Lights turned off while away | Not treated as a covered camera: a dark room still has structure, and a room that goes black when the display turns off is not "covered" |
+| Faked "screen locked" or "screen unlocked" notification | Ignored unless the window server confirms the session is locked or unlocked |
 | Other apps borrowing the camera permission | Hardened runtime blocks library injection; diagnostics are compiled out of normal builds |
 | Redirected alerts | Topic, token, server and Slack webhook are in the Keychain; redirects are refused; HTTPS only |
 
 Limits: during the verification window (15 s, adjustable) the session is unlocked behind the
-cover; the cover blocks normal use but is not the lock screen. The first minutes after you walk away (before auto-arm) are unprotected unless you arm
-or lock. It detects a person, not you. In a very dark room the camera may not see a face at
-all; keyboard and trackpad use still trigger. Software running as your user can still stop DeskGuard (for example `kill -9`);
-it is a physical-access deterrent, not malware protection.
+cover; the cover blocks normal use but is not the lock screen. The first minute or so after
+you walk away (1 minute idle, then 15 s out of view) is unprotected unless you arm or lock.
+It detects a person, not you. In a very dark room the camera may not see a face at
+all; keyboard and trackpad use still trigger. Software running as your user can still stop
+DeskGuard (for example `kill -9`); it is a physical-access deterrent, not malware protection.
 
 ## Troubleshooting
 
 Everything DeskGuard does is logged to `~/Library/Logs/DeskGuard.log` (arming, triggers, locks,
-unlocks, alert delivery), with no secrets in it.
+unlocks, alert delivery, camera choice), with no secrets in it. Useful lines:
+
+- `trigger frame:` the face size and which check fired, for a false alarm.
+- `still waiting for you to leave:` what keeps it from watching, if it never seems to arm.
 
 `SELFTEST=1 ./build.sh` builds a diagnostics version that accepts
-`--selftest --out <file> [--probe] [--topic <t>]`: camera detection rate, camera ranking and an
-ntfy round trip. Do not use it as your installed copy.
+`--selftest --out <file> [--probe] [--topic <t>] [--seconds <n>] [--verifytest]`: detection
+rates and face sizes, camera ranking, an ntfy round trip, and the Touch ID cover without
+locking. Do not use it as your installed copy.
 
 ## Code layout
 
@@ -155,9 +168,11 @@ ntfy round trip. Do not use it as your installed copy.
 | `GuardCore.swift` | State machine, no I/O. Fully covered by `Tests/main.swift` |
 | `AppDelegate.swift` | Wires the core to the camera, idle timer, lock events and menu bar |
 | `CameraMonitor.swift`, `Cameras.swift` | Capture, Vision person and covered-lens detection, camera ranking |
+| `Verification.swift` | Full-screen cover and the Touch ID / password prompt |
 | `Notifier.swift` | ntfy and Slack delivery with retries |
 | `Settings.swift` | Preferences, Keychain, settings window |
-| `System.swift`, `EventLog.swift` | Lock, idle time, sleep assertion, log |
+| `System.swift`, `EventLog.swift` | Lock, idle time, sleep assertion, speech, log |
+| `SelfTest.swift` | Diagnostics, only compiled into `SELFTEST=1` builds |
 
 Swift 5 language mode; strict concurrency checking is not enabled yet.
 

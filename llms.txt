@@ -1,8 +1,8 @@
 # DeskGuard
 
 > macOS menu bar app (Swift) that watches the webcam while you are away. When someone sits down,
-> stares at the Mac, types, or covers or unplugs the camera, it sends your phone an alert with a
-> photo (ntfy), covers the screens with a Touch ID / password check, and locks the Mac if that fails.
+> stares at the Mac, types, or covers or unplugs the camera, it sends your phone an alert (ntfy,
+> photo opt-in), covers the screens with a Touch ID / password check, and locks the Mac if that fails.
 
 ## Docs
 - [README](README.md): what it does, install, alerts, security model

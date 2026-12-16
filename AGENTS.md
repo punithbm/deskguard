@@ -51,6 +51,13 @@ disarmed -> waitingForLeave -> watching -> verifying -> (verified) disarmed
                                                      -> (fail/timeout) alarm (locked) -> unlock -> disarmed
 ```
 
+Arming waits until nobody is at desk distance for 15 s (`present`: close face, or close body at
+low confidence). Keep that test strict on distance: loosening it lets anyone else in the room keep
+DeskGuard from ever watching; tightening it makes looking down at a phone count as leaving.
+
+The spoken warning starts 5 s after a trigger (the owner usually verifies first); the alert and
+the cover are immediate.
+
 Triggers while `watching`: seated 2 s, staring 8 s (70% of frames), camera covered 3 s, camera
 lost, any keyboard or trackpad input. Each sends the alert first, then starts verification.
 A covered camera first switches to another untried camera (`.switchCamera`, never the iPhone);

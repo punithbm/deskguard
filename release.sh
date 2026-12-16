@@ -24,6 +24,8 @@ DeskGuard
    click "Open Anyway" next to DeskGuard. You only do this once.
 3. DeskGuard appears in the menu bar (eye icon) and opens its Settings.
    Set up phone alerts with the free ntfy app, then turn on "Open at login".
+   Photos of whoever sits down are off by default: turn on "Attach photo to alerts"
+   in the menu if you want them (alerts are not end-to-end encrypted).
 
 Source, security notes and build instructions: https://github.com/punithbm/deskguard
 TXT
