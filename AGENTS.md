@@ -6,10 +6,12 @@ Guide for AI coding agents (and humans) working on DeskGuard. Read this before c
 
 A native macOS menu bar app (Swift, AppKit + SwiftUI, AVFoundation, Vision, LocalAuthentication).
 While the owner is away it watches the webcam. When someone sits down, stares at the Mac, types,
-or covers or unplugs the camera, it alerts the owner's phone (ntfy, with a photo) at once, covers
-every screen with a Touch ID / password check, and locks the Mac if that check fails or times out.
+or covers or unplugs the camera, it alerts the owner's phone (ntfy; photo only if the owner opted
+in) at once, covers every screen with a Touch ID / password check, and locks the Mac if that check
+fails or times out.
 
-No dependencies, no package manager, no server. macOS 14+, Apple silicon.
+No dependencies, no package manager, nothing to host (alerts go through ntfy.sh or a self-hosted
+ntfy). macOS 14+, Apple silicon.
 
 ## Commands
 
@@ -34,7 +36,7 @@ are bash (`BASH_SOURCE` is used); run them with bash, not by sourcing them in zs
 |---|---|
 | `Sources/DeskGuard/GuardCore.swift` | The state machine. Pure: no I/O, no clocks, no UI. Inputs are frames, idle time, lock events; output is `[GuardAction]`. |
 | `Sources/DeskGuard/AppDelegate.swift` | Performs `GuardAction`s: camera, lock, alerts, speech, verification cover, menu bar. |
-| `Sources/DeskGuard/CameraMonitor.swift` | Capture and per-frame analysis (`FrameSample`: person, seated, looking, blocked). |
+| `Sources/DeskGuard/CameraMonitor.swift` | Capture and per-frame analysis (`FrameSample`: person, seated, looking, present, blocked, faceWidth). |
 | `Sources/DeskGuard/Cameras.swift` | Camera discovery, fallback order, "best view" probe. |
 | `Sources/DeskGuard/Verification.swift` | Full-screen cover + LocalAuthentication prompt. |
 | `Sources/DeskGuard/Notifier.swift` | ntfy / Slack delivery, retries, no redirects. |
@@ -56,7 +58,11 @@ low confidence). Keep that test strict on distance: loosening it lets anyone els
 DeskGuard from ever watching; tightening it makes looking down at a phone count as leaving.
 
 The spoken warning starts 5 s after a trigger (the owner usually verifies first); the alert and
-the cover are immediate.
+the cover are immediate. A successful verification sends no notification (`.verified` is logged
+only, see `AppDelegate.sendAlert`), so the owner coming back gets one push, not two.
+
+Analysis runs at 3 fps with someone in view and 1 fps when the scene is empty, so measure gaps
+in `GuardCore` in seconds, never in frame counts.
 
 Triggers while `watching`: seated 2 s, staring 8 s (70% of frames), camera covered 3 s, camera
 lost, any keyboard or trackpad input. Each sends the alert first, then starts verification.
@@ -76,10 +82,13 @@ These are security properties. A change that weakens one needs an explicit reaso
 
 1. **Alert first, then verify, then lock.** The owner's phone gets the alert before anything
    else; a failed, cancelled or timed-out verification always ends locked.
-2. **Nothing may end verification except Touch ID / password success.** Quitting DeskGuard,
-   another app coming to the front, or `disarm()` while `verifying` must lock (or be refused).
-3. **Never trust `com.apple.screenIsUnlocked` alone.** Confirm with `System.isScreenLocked()`;
-   any local process can post that notification.
+2. **Nothing may end verification except Touch ID / password success.** Quitting DeskGuard or
+   `disarm()` while `verifying` must lock (or be refused). Another app coming to the front pulls
+   the cover back and locks unless an auth result arrives within 1.5 s (closing the password
+   prompt briefly re-activates the previous app before the result is delivered).
+3. **Never trust `com.apple.screenIsLocked` or `com.apple.screenIsUnlocked` alone.** Confirm with
+   `System.isScreenLocked()`; any local process can post either notification, and a fake "locked"
+   during verification would remove the cover without locking.
 4. **No camera access for other processes.** Keep the hardened runtime and the single camera
    entitlement in `build.sh`. Anything that writes camera frames to disk or accepts a caller's
    output path belongs behind `#if DESKGUARD_SELFTEST`, never in a normal build.
@@ -102,8 +111,10 @@ These are security properties. A change that weakens one needs an explicit reaso
 - **New trigger:** add an `AlertKind` (set `priority` and `withPhoto`), detect it in `sample()` or
   `tick()`, call `triggerAlarm(_:now:)`, and add its title and message in `AppDelegate.sendAlert`.
 - **Detection change** (`CameraMonitor.analyse`): verify on real hardware with
-  `SELFTEST=1 ./build.sh` and `open -n build/DeskGuard.app --args --selftest --out <file>`
-  (add `--probe` for camera ranking, `--verifytest` for the cover and Touch ID prompt).
+  `SELFTEST=1 ./build.sh` and `open -n build/DeskGuard.app --args --selftest --out <file>
+  [--seconds n]`. It uses the app's saved camera and reports detection counts, face widths and
+  what counted as "present". Add `--probe` for camera ranking, `--verifytest` for the cover and
+  Touch ID prompt (no lock, nothing sent).
 - **UI that covers the screen:** the cover's window level must stay below the Touch ID prompt
   (coreautha draws at layer 1000; the cover uses 999). Check with `--verifytest`.
 
@@ -116,5 +127,7 @@ These are security properties. A change that weakens one needs an explicit reaso
 
 ## Debugging
 
-`~/Library/Logs/DeskGuard.log` records every state change, action, alert result, camera problem
-and verification outcome, with timestamps. Read it first.
+`~/Library/Logs/DeskGuard.log` records every state change, action, alert result, camera problem,
+camera probe and verification outcome, with timestamps. Read it first. For a false alarm look at
+`trigger frame:` (face width, which check fired); for "it never armed" look at `still waiting for
+you to leave:`.
