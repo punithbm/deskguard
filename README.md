@@ -167,6 +167,13 @@ The Mac is kept from idle sleep while armed, so alerts can still go out; the dis
 turns off. That, plus the camera itself, is most of the battery cost. Disarmed, DeskGuard uses
 no camera and next to no CPU. To save battery on the go, turn off auto-arm and arm by hand.
 
+## Use it responsibly
+
+DeskGuard photographs whoever sits at your Mac. Use it on your own Mac, and tell the people you
+share a home or office with. Recording people without notice is restricted in some places and
+workplaces; check what applies to you. It is a deterrent and an alarm, not a replacement for
+locking your Mac (Ctrl+Cmd+Q) when you leave it somewhere public.
+
 ## Contributing and AI agents
 
 Start with [AGENTS.md](AGENTS.md): commands, code layout, the security rules a change must keep,
