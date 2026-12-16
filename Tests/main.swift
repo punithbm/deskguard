@@ -490,5 +490,42 @@ scenario("owner sitting, looking down at a phone (no face, shoulders visible): n
     check(acts.isEmpty && g.mode == .waitingForLeave, "got \(acts), mode \(g.mode)")
 }
 
+func feedEvery(_ g: inout GuardCore, _ s: FrameSample, count: Int, from: Date, step: Double) -> ([GuardAction], Date) {
+    var out: [GuardAction] = []
+    var t = from
+    for _ in 0..<count { t = t.addingTimeInterval(step); out += g.sample(s, now: t, config: testConfig()) }
+    return (out, t)
+}
+
+scenario("staring 6 s then leaving, with analysis slowed to 1 frame a second: no trigger") {
+    var (g, t) = watchingCore()
+    var acts: [GuardAction] = []
+    var a: [GuardAction] = []
+    (a, t) = feedEvery(&g, starer, count: 18, from: t, step: 1.0 / 3); acts += a   // 6 s
+    (a, t) = feedEvery(&g, empty, count: 5, from: t, step: 1.0); acts += a          // gone, 1 fps
+    check(acts.isEmpty && g.mode == .watching, "got \(acts)")
+}
+
+scenario("seated, gone 1 s at slow analysis, seated again: 2 s timer restarts") {
+    var (g, t) = watchingCore()
+    var acts: [GuardAction] = []
+    var a: [GuardAction] = []
+    (a, t) = feedEvery(&g, person, count: 4, from: t, step: 1.0 / 3); acts += a     // 1.3 s
+    (a, t) = feedEvery(&g, empty, count: 1, from: t, step: 1.0); acts += a          // 1 s gap
+    (a, t) = feedEvery(&g, person, count: 4, from: t, step: 1.0 / 3); acts += a     // 1.3 s
+    check(acts.isEmpty, "got \(acts)")
+}
+
+scenario("display turns off and a dark room goes black: not 'covered'; covering afterwards still is") {
+    var (g, t) = watchingCore()
+    g.lightingChanged()
+    var (a, t2) = feed(&g, dark, count: 30, from: t)
+    check(a.isEmpty, "dark room after display off: \(a)")
+    (_, t2) = feed(&g, empty, count: 3, from: t2)          // clear picture seen with the display off
+    (a, _) = feed(&g, dark, count: 11, from: t2)
+    check(a == started(.cameraCovered), "covered later: \(a)")
+    _ = t
+}
+
 print("\n\(passed) checks passed, \(failures) failed")
 exit(failures == 0 ? 0 : 1)

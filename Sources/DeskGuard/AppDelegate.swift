@@ -20,6 +20,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var lastAlertStatus = "No alerts sent yet"
     private let verification = VerificationController()
     /// Cameras used or tried since arming; covering one moves to a camera not in this set.
+    private var displayWasAsleep = false
     private var triedCameraIDs: Set<String> = [] { didSet { refreshSpareCameras() } }
     /// Cached: the config is read on every frame and tick, and camera discovery is not free.
     private var spareCameraCount = 0
@@ -52,8 +53,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         camera.onSample = { [weak self] s in
             guard let self else { return }
-            var s = s
-            if s.blocked && System.displayAsleep() { s.blocked = false }   // dark room, screen off
+            // The display turning off can plunge a dark room into black, which looks like a covered
+            // lens. Treat that moment as a fresh start: only a clear picture seen with the display
+            // off, then going black, counts as covered.
+            let asleep = System.displayAsleep()
+            if asleep && !self.displayWasAsleep { self.core.lightingChanged() }
+            self.displayWasAsleep = asleep
             let actions = self.core.sample(s, now: Date(), config: self.config)
             if actions.contains(.startVerification) {
                 EventLog.write(String(format: "trigger frame: face width %.3f, seated %@, looking %@, person %@",
@@ -121,7 +126,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     camera.start()
                 }
             case .startVerification:
-                verification.start(seconds: settings.lockedGraceSeconds)
+                let photo = settings.sendPhotos && actions.contains { if case .alert(let k) = $0 { return k.withPhoto } else { return false } }
+                verification.start(seconds: settings.lockedGraceSeconds, withPhoto: photo)
             case .endVerification:
                 verification.dismiss()
                 System.stopSpeaking()   // verified (or locked): stop the warning mid-sentence
@@ -175,6 +181,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                                 "\(host) was unlocked after a DeskGuard alert. If this was not you, act now.")
         }
         let send: (Data?) -> Void = { [weak self] jpeg in
+            let jpeg = self?.settings.sendPhotos == true ? jpeg : nil   // consent checked at send time
             Notifier.send(title: title, message: message, image: jpeg, priority: kind.priority) { status in
                 self?.lastAlertStatus = status
                 EventLog.write("alert \(kind) photo=\(jpeg != nil): \(status)")
@@ -276,7 +283,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         perform(core.disarm(config: config))
     }
 
+    /// Like unlock, the lock notification can be posted by any local process. Trusting it during
+    /// verification would remove the cover without locking, so confirm with the window server.
     @objc private func screenDidLock() {
+        confirmLock(attempt: 0)
+    }
+
+    private func confirmLock(attempt: Int) {
+        guard !core.screenLocked else { return }
+        if !System.isScreenLocked() {
+            if attempt < 4 {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in self?.confirmLock(attempt: attempt + 1) }
+            } else {
+                EventLog.write("ignored a lock notification: the screen is not locked")
+            }
+            return
+        }
         EventLog.write("screen locked")
         perform(core.screenDidLock(config: config))
     }
@@ -441,6 +463,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             DispatchQueue.main.asyncAfter(deadline: .now() + (wasOn ? 0 : 2.5)) {
                 self.camera.snapshot { jpeg in
                     if !wasOn && !self.core.cameraOn { self.camera.stop() }
+                    let jpeg = self.settings.sendPhotos ? jpeg : nil   // turned off while warming up
                     Notifier.send(title: title, message: message, image: jpeg) { [weak self] s in
                         self?.lastAlertStatus = s
                     }

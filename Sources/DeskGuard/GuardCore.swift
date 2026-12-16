@@ -91,6 +91,8 @@ struct GuardCore {
     private var seatedSince: Date?
     private var seatedMisses = 0
     private var lookingSince: Date?
+    private var lastLookingAt: Date?
+    private var lastSeatedAt: Date?
     private var lookingMisses = 0
     private var lookingHits = 0
     private var lookingFrames = 0
@@ -166,6 +168,8 @@ struct GuardCore {
         seatedSince = nil
         seatedMisses = 0
         lookingSince = nil
+        lastLookingAt = nil
+        lastSeatedAt = nil
         lookingMisses = 0
         lookingHits = 0
         lookingFrames = 0
@@ -186,6 +190,12 @@ struct GuardCore {
     mutating func cameraLost(now: Date) -> [GuardAction] {
         guard mode == .watching, !screenLocked else { return [] }
         return triggerAlarm(.cameraLost, now: now)
+    }
+
+    /// The display turned off: a room that goes black now is not a covered lens.
+    mutating func lightingChanged() {
+        seenClearFrame = false
+        blockedSince = nil
     }
 
     /// The camera was restarted (e.g. after sleep); old timers no longer apply.
@@ -287,26 +297,31 @@ struct GuardCore {
                 }
                 return []
             }
+            // Gaps are measured in time, not frames: analysis slows to 1 frame a second when the
+            // scene empties, so "4 missed frames" could mean 4 seconds gone.
             if s.seated {
+                if let last = lastSeatedAt, now.timeIntervalSince(last) > 0.8 { seatedSince = nil }
                 if seatedSince == nil { seatedSince = now }
+                lastSeatedAt = now
                 seatedMisses = 0
                 if now.timeIntervalSince(seatedSince!) >= Self.seatedSeconds {
                     return triggerAlarm(.personSat, now: now)
                 }
             } else {
-                // One missed frame (a blink, a head turn) does not restart the timer; two do.
+                // One missed frame (a blink, a head turn) does not restart the timer; a longer gap does.
                 seatedMisses += 1
-                if seatedMisses >= 2 { seatedSince = nil }
+                if let last = lastSeatedAt, now.timeIntervalSince(last) > 0.8 { seatedSince = nil }
             }
             // Standing and staring: 8 s with the face toward the Mac in at least 70% of frames.
             // Short glances away are fine; a flickering one-frame detection is not.
             if s.looking || s.seated {
+                if let last = lastLookingAt, now.timeIntervalSince(last) > 1.5 { lookingSince = nil }
                 if lookingSince == nil { lookingSince = now; lookingHits = 0; lookingFrames = 0 }
+                lastLookingAt = now
                 lookingMisses = 0
                 lookingHits += 1
-            } else if lookingSince != nil {
-                lookingMisses += 1
-                if lookingMisses >= 4 { lookingSince = nil }   // gone for over a second
+            } else if let last = lastLookingAt, lookingSince != nil, now.timeIntervalSince(last) > 1.5 {
+                lookingSince = nil   // gone for over 1.5 s
             }
             if let since = lookingSince {
                 lookingFrames += 1

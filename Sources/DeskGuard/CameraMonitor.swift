@@ -16,6 +16,10 @@ final class CameraMonitor: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
     private var startedAt = Date()
     private var lastProcessed = Date.distantPast
     private var latestBuffer: CVPixelBuffer?
+    /// Bumped on every start (main thread); frames from an earlier start are dropped, so a late
+    /// frame from the old camera can't be taken as the new camera's view after a switch.
+    private var generation = 0
+    private var queueGeneration = 0
     private(set) var deviceName = ""
     private(set) var deviceID = ""
     /// Unique ID of the camera to use; nil picks the fallback order in `Cameras.resolve`.
@@ -58,8 +62,11 @@ final class CameraMonitor: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
     }
 
     func start() {
+        generation += 1
+        let gen = generation
         let wanted = preferredDeviceID
         queue.async { [self] in
+            queueGeneration = gen
             if !configure(wanted) { return }
             startedAt = Date()
             if !session.isRunning { session.startRunning() }
@@ -149,8 +156,12 @@ final class CameraMonitor: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
         DispatchQueue.main.async { CameraMonitor.debugStats.append((st.mean, st.regionSpread)) }
         #endif
         let sample = Self.analyse(pb).sample
-        sceneActive = sample.person || sample.looking || sample.seated || sample.blocked
-        DispatchQueue.main.async { self.onSample?(sample) }
+        sceneActive = sample.person || sample.looking || sample.seated || sample.blocked || sample.present
+        let gen = queueGeneration
+        DispatchQueue.main.async {
+            guard gen == self.generation else { return }   // from a camera we have since replaced
+            self.onSample?(sample)
+        }
     }
 
     /// Person and covered-lens detection for one frame. `faceArea` is the largest face's share

@@ -24,9 +24,12 @@ final class VerificationController {
 
     var isActive: Bool { active }
 
-    func start(seconds: Int) {
+    /// `withPhoto`: say so on screen only when a photo really was attached to the alert.
+    func start(seconds: Int, withPhoto: Bool) {
         guard !active else { return }
         active = true
+        model.alertText = withPhoto ? "The owner of this Mac has been alerted with a photo."
+                                    : "The owner of this Mac has been alerted."
         model.deadline = Date().addingTimeInterval(Double(seconds))
         model.status = ""
         model.onVerify = { [weak self] in self?.prompt() }
@@ -130,6 +133,7 @@ private final class VerificationModel: ObservableObject {
     @Published var now = Date()
     @Published var status = ""
     var deadline = Date()
+    var alertText = "The owner of this Mac has been alerted."
     var onVerify: () -> Void = {}
     var remaining: Int { max(0, Int(deadline.timeIntervalSince(now).rounded(.up))) }
 }
@@ -147,7 +151,7 @@ private struct VerificationView: View {
                 Text("Verify it's you")
                     .font(.system(size: 44, weight: .bold))
                     .foregroundStyle(.white)
-                Text("The owner of this Mac has been alerted with a photo.")
+                Text(model.alertText)
                     .font(.title2)
                     .foregroundStyle(Color(nsColor: .secondaryLabelColor))
                 Text("This Mac locks in \(model.remaining) s")

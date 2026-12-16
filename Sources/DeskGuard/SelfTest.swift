@@ -42,7 +42,7 @@ final class SelfTest {
                 self.verification.dismiss()
                 self.finish()
             }
-            verification.start(seconds: 10)
+            verification.start(seconds: 10, withPhoto: false)
             DispatchQueue.main.asyncAfter(deadline: .now() + 10.5) {
                 guard self.verification.isActive else { return }
                 self.log("verify result: timed out (would lock)")
