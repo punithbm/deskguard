@@ -33,7 +33,7 @@ the login password or Apple Watch approval is the identity check.
 stateDiagram-v2
     Disarmed --> WaitingForLeave: Arm now / idle 2 min
     WaitingForLeave --> Disarmed: input (idle-armed only)
-    WaitingForLeave --> Watching: nobody in frame for 3 s
+    WaitingForLeave --> Watching: nobody in frame for 15 s (looking away or down does not count)
     Watching --> Watching: camera covered 3 s, another camera sees clearly (switches, note sent)
     Watching --> Verifying: seated 2 s / staring 8 s / every camera covered / unplugged / keyboard (alert sent)
     Verifying --> Disarmed: Touch ID or password ("verified" sent)

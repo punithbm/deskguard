@@ -54,7 +54,7 @@ func watchingCore(config: GuardConfig = testConfig()) -> (GuardCore, Date) {
     var g = GuardCore()
     _ = g.tick(idle: 0, now: t0, config: config)
     _ = g.arm(byIdle: false, config: config)
-    let (_, t) = feed(&g, empty, count: 12, from: t0, config: config)   // ~4 s with nobody there
+    let (_, t) = feed(&g, empty, count: 48, from: t0, config: config)   // ~16 s with nobody there
     return (g, t)
 }
 
@@ -67,9 +67,12 @@ scenario("manual arm starts camera and waits for owner to leave") {
     let (acts, t) = feed(&g, person, count: 30, from: t0)
     check(acts.isEmpty, "owner present while waiting must not alarm: \(acts)")
     check(g.mode == .waitingForLeave, "still waiting")
-    // Owner leaves: after 3 s empty, watching.
-    feed(&g, empty, count: 11, from: t)
-    check(g.mode == .watching, "should be watching after 3 s empty, is \(g.mode)")
+    // Owner looks away: 10 s without a face is not leaving.
+    let (_, t2) = feed(&g, empty, count: 30, from: t)
+    check(g.mode == .waitingForLeave, "10 s out of view must not count as gone, is \(g.mode)")
+    // Owner leaves: after 15 s empty, watching.
+    feed(&g, empty, count: 20, from: t2)
+    check(g.mode == .watching, "should be watching after 15 s empty, is \(g.mode)")
 }
 
 scenario("person sits down: alert owner at once, ask to verify, lock after 10 s without it") {
@@ -475,6 +478,16 @@ scenario("owner sitting across the room facing the Mac: never counts as left, ne
     var a: [GuardAction] = []
     (a, t) = feed(&g, starer, count: 120, from: t); acts += a    // 40 s facing it from the sofa
     check(g.mode == .waitingForLeave && acts.isEmpty, "still waiting, no alert: \(acts)")
+}
+
+scenario("owner sitting, looking down at a phone (no face, shoulders visible): never arms, never alerts") {
+    var g = GuardCore()
+    _ = g.tick(idle: 130, now: t0, config: testConfig())
+    let headDown = FrameSample(person: false, blocked: false, present: true)
+    var acts: [GuardAction] = []
+    var (a, t) = feed(&g, headDown, count: 180, from: t0); acts += a    // 60 s looking at the phone
+    (a, t) = feed(&g, person, count: 15, from: t); acts += a             // looks back up
+    check(acts.isEmpty && g.mode == .waitingForLeave, "got \(acts), mode \(g.mode)")
 }
 
 print("\n\(passed) checks passed, \(failures) failed")

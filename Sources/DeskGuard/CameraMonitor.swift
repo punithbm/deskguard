@@ -171,11 +171,13 @@ final class CameraMonitor: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
         let closeFace = faceBoxes.contains { $0.width > 0.10 }
         // Body detection (someone with their face hidden) only when no close face was found.
         var closeBody = false
+        var someBody = false
         if !closeFace {
             let bodies = VNDetectHumanRectanglesRequest()
             bodies.upperBodyOnly = true
             try? handler.perform([bodies])
             closeBody = (bodies.results ?? []).contains { $0.confidence > 0.6 && $0.boundingBox.height > 0.35 }
+            someBody = (bodies.results ?? []).contains { $0.confidence > 0.3 && $0.boundingBox.height > 0.2 }
         }
         let faceArea = faceBoxes.map { Double($0.width * $0.height) }.max() ?? 0
         #if DESKGUARD_SELFTEST
@@ -195,8 +197,9 @@ final class CameraMonitor: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
         // Standing at the desk is about 0.08-0.12; seated is 0.10-0.15; across the room is smaller.
         let looking = (faces.results ?? []).contains { $0.boundingBox.width > 0.08 && facing($0) }
         let faceWidth = faceBoxes.map { Double($0.width) }.max() ?? 0
+        let present = closeFace || closeBody || someBody || faceBoxes.contains { $0.width > 0.04 }
         return (FrameSample(person: closeFace || closeBody, blocked: blocked, seated: seated, looking: looking,
-                            faceWidth: faceWidth), faceArea)
+                            faceWidth: faceWidth, present: present), faceArea)
     }
 
     /// Mean luma, and the spread (standard deviation) of the average brightness of a 16 x 12 grid

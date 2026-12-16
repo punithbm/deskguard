@@ -16,6 +16,10 @@ struct FrameSample: Equatable {
     var looking: Bool = false
     /// Width of the largest face, as a share of the frame (0 if none). Logged to tune thresholds.
     var faceWidth: Double = 0
+    /// Any sign of someone: a face of any size or angle, or a body at low confidence. Used only to
+    /// decide that you have NOT left yet, so it is deliberately loose (looking down at a phone
+    /// hides the face but not the shoulders).
+    var present: Bool = false
 }
 
 struct GuardConfig {
@@ -107,7 +111,7 @@ struct GuardCore {
     /// One "covered while arming" alert per arming.
     private var armingCoveredAlerted = false
 
-    static let leaveSeconds: Double = 3
+    static let leaveSeconds: Double = 15   // you have to be out of view this long; looking away is not leaving
     /// How long someone must be seated before it locks. Walking past takes less.
     static let seatedSeconds: Double = 2
     /// Standing and staring at the Mac. Walking past takes a second or two.
@@ -259,7 +263,7 @@ struct GuardCore {
             }
             // Anyone who could trigger the staring rule counts as still here: otherwise you, sitting
             // across the room facing the Mac, look "gone" and then set off the alarm yourself.
-            if s.person || s.looking || s.seated || s.blocked {
+            if s.present || s.person || s.looking || s.seated || s.blocked {
                 noPersonSince = nil
             } else {
                 if noPersonSince == nil { noPersonSince = now }
