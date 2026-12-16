@@ -29,7 +29,7 @@ the login password or Apple Watch approval is the identity check.
    arrives within 1.5 s.
 4. Verified: the cover closes and DeskGuard disarms. No second notification is sent.
 5. "Lock now", failed attempts or 15 s without verifying: the Mac locks and you get
-   "Not verified: Mac locked". If it is later unlocked, a follow-up says so.
+   "Not verified: Mac locked". Unlocking it later sends nothing (the menu shows the time).
 
 ```mermaid
 stateDiagram-v2
@@ -41,7 +41,7 @@ stateDiagram-v2
     Watching --> Verifying: seated 2 s / staring 8 s / every camera covered / unplugged / keyboard (alert sent)
     Verifying --> Disarmed: Touch ID or password (no notification)
     Verifying --> Locked: cancel, failure, another app opened, or 15 s ("not verified" sent)
-    Locked --> Disarmed: unlock (follow-up sent)
+    Locked --> Disarmed: unlock (no notification)
 ```
 
 ## Arming
@@ -118,9 +118,9 @@ incoming webhook can be added for text alerts.
 Failed sends wait for the network and retry for about 15 minutes.
 
 Alerts use ntfy priorities so the important ones stand out: "someone is at your Mac" is high
-(sound), "not verified, Mac locked" and "unlocked after an alert" are urgent. A successful Touch
-ID check sends nothing (it shows in the menu and the log), so coming back to your own desk means
-one notification, not two.
+(sound), "not verified, Mac locked" is urgent. A successful Touch ID check, or unlocking after an
+alert, sends nothing (it shows in the menu and the log), so coming back to your own desk means one
+notification, not two.
 
 ## Security model
 

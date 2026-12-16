@@ -50,8 +50,8 @@ enum AlertKind: Equatable {
     /// Fewer loud pushes means the important ones still get noticed.
     var priority: Int {
         switch self {
-        case .notVerified, .unlockedAfterAlert: return 5       // nobody proved it was you
-        case .verified: return 1                               // all clear (not pushed: see AppDelegate.sendAlert)
+        case .notVerified: return 5                            // nobody proved it was you
+        case .verified, .unlockedAfterAlert: return 1          // not pushed: see AppDelegate.sendAlert
         case .coveredWhileArming, .cameraSwitched, .cameraUnavailable: return 3
         default: return 4                                      // someone is there: check it
         }

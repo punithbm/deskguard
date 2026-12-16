@@ -58,8 +58,9 @@ low confidence). Keep that test strict on distance: loosening it lets anyone els
 DeskGuard from ever watching; tightening it makes looking down at a phone count as leaving.
 
 The spoken warning starts 5 s after a trigger (the owner usually verifies first); the alert and
-the cover are immediate. A successful verification sends no notification (`.verified` is logged
-only, see `AppDelegate.sendAlert`), so the owner coming back gets one push, not two.
+the cover are immediate. A successful verification or an unlock after an alert sends no
+notification (`.verified` and `.unlockedAfterAlert` are logged only, see `AppDelegate.sendAlert`),
+so the owner coming back gets one push, not two.
 
 Analysis runs at 3 fps with someone in view and 1 fps when the scene is empty, so measure gaps
 in `GuardCore` in seconds, never in frame counts.

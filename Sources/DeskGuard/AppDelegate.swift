@@ -182,9 +182,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // "It was you" is not pushed: the ntfy iPhone app shows even the lowest priority, and a
         // second notification every time you come back teaches you to ignore them. A failed check
         // still sends an urgent "not verified".
-        if kind == .verified {
-            EventLog.write("verified by Touch ID or password (no push sent)")
-            lastAlertStatus = "Verified it was you at \(DateFormatter.localizedString(from: Date(), dateStyle: .none, timeStyle: .short))"
+        // Unlocking after an alert proves the same thing (someone knows the password), so it is
+        // treated the same way: almost always it is the owner coming back.
+        if kind == .verified || kind == .unlockedAfterAlert {
+            let time = DateFormatter.localizedString(from: Date(), dateStyle: .none, timeStyle: .short)
+            EventLog.write("\(kind == .verified ? "verified by Touch ID or password" : "unlocked after an alert") (no push sent)")
+            lastAlertStatus = kind == .verified ? "Verified it was you at \(time)" : "Unlocked at \(time)"
             return
         }
         let host = System.hostName

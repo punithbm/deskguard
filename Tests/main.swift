@@ -421,7 +421,7 @@ scenario("staring, then leaving for 2 s, restarts the 8 s timer") {
 
 scenario("alert priorities: verified is silent, not verified is urgent, intrusion is high") {
     check(AlertKind.verified.priority == 1, "verified silent")
-    check(AlertKind.notVerified.priority == 5 && AlertKind.unlockedAfterAlert.priority == 5, "urgent")
+    check(AlertKind.notVerified.priority == 5 && AlertKind.unlockedAfterAlert.priority == 1, "urgent / quiet")
     check(AlertKind.personSat.priority == 4 && AlertKind.personLingering.priority == 4, "high")
 }
 
