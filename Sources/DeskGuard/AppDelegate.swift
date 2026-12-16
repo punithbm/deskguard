@@ -384,6 +384,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let lockWatch = item("Watch the lock screen", #selector(toggleWatchLocked))
         lockWatch.state = settings.watchWhenLocked ? .on : .off
         menu.addItem(lockWatch)
+        let photos = item("Attach photo to alerts", #selector(togglePhotos))
+        photos.state = settings.sendPhotos ? .on : .off
+        photos.toolTip = "Off by default: alerts are not end-to-end encrypted; ntfy.sh keeps photos about 12 hours."
+        menu.addItem(photos)
 
         menu.addItem(.separator())
         menu.addItem(item("Send test alert", #selector(testAlert)))
@@ -408,6 +412,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @objc private func toggleAutoArm() { settings.autoArmOnIdle.toggle() }
+    @objc private func togglePhotos() {
+        settings.sendPhotos.toggle()
+        EventLog.write("photos in alerts \(settings.sendPhotos ? "on" : "off")")
+    }
 
     @objc private func toggleWatchLocked() {
         settings.watchWhenLocked.toggle()   // the Combine sink applies it
