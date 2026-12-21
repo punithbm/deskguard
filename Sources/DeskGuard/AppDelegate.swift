@@ -397,6 +397,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             return
         }
         EventLog.write("screen unlocked")
+        // "Not verified. This Mac is locked." may still be playing: you just unlocked it.
+        pendingWarning?.cancel()
+        pendingWarning = nil
+        System.stopSpeaking()
         perform(core.screenDidUnlock(idle: System.idleSeconds(), config: config))
     }
 

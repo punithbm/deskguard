@@ -27,8 +27,8 @@ the login password or Apple Watch approval is the identity check.
    After 5 s (so you can verify quietly) it says: "The owner has been alerted. Verify with
    Touch ID within 10 seconds, or this Mac will lock." App switching, Force Quit, logout, the
    Dock and the menu bar are disabled. If any other app comes to the front (Spotlight, a
-   notification), the cover comes back and it locks unless a Touch ID or password result
-   arrives within 1.5 s.
+   notification), the cover comes straight back. It locks if that app still has focus 1.5 s later,
+   or if apps come forward three times during one check.
 4. Verified: the cover closes and DeskGuard disarms. No second notification is sent.
 5. "Lock now", failed attempts or 15 s without verifying: the Mac locks and you get
    "Not verified: Mac locked". Unlocking it later sends nothing (the menu shows the time).

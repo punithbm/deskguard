@@ -107,8 +107,10 @@ These are security properties. A change that weakens one needs an explicit reaso
    the owner gets an urgent "did not lock" push.
 2. **Nothing may end verification except Touch ID / password success.** Quitting DeskGuard or
    `disarm()` while `verifying` must lock (or be refused). Another app coming to the front pulls
-   the cover back and locks unless an auth result arrives within 1.5 s (closing the password
-   prompt briefly re-activates the previous app before the result is delivered).
+   the cover back at once; it locks if that app still has focus 1.5 s later, or on the third
+   separate time an app comes forward during one check. Apps that bring themselves forward once
+   (Slack did) must not lock the owner out, and closing the password prompt briefly re-activates
+   the previous app before the result is delivered.
 3. **Never trust `com.apple.screenIsLocked` or `com.apple.screenIsUnlocked` alone.** Confirm with
    `System.isScreenLocked()`; any local process can post either notification, and a fake "locked"
    during verification would remove the cover without locking.

@@ -15,6 +15,10 @@ final class VerificationController {
     private var timer: Timer?
     private var active = false
     private var activationObserver: NSObjectProtocol?
+    /// Separate times another app came forward during this check (bursts within 1 s count once).
+    private var intrusions = 0
+    private var lastIntrusion = Date.distantPast
+    private static let maxIntrusions = 3
     /// Optional log hook (EventLog in the app, the self-test log in diagnostics).
     var log: (String) -> Void = { _ in }
 
@@ -28,6 +32,8 @@ final class VerificationController {
     func start(seconds: Int, withPhoto: Bool) {
         guard !active else { return }
         active = true
+        intrusions = 0
+        lastIntrusion = .distantPast
         model.alertText = withPhoto ? "The owner of this Mac has been alerted with a photo."
                                     : "The owner of this Mac has been alerted."
         model.deadline = Date().addingTimeInterval(Double(seconds))
@@ -65,15 +71,28 @@ final class VerificationController {
                 self.log("verification: auth UI \(id) came forward (allowed)")
                 return
             }
-            // Closing the password prompt hands focus back to the previous app a moment before the
-            // "password accepted" result arrives. So: pull the cover back in front and give a
-            // pending result 1.5 s; if none arrives, lock.
-            self.log("verification: \(id) came to the front; waiting 1.5 s for a pending result")
+            // The danger is keystrokes going to another app (opened from Spotlight or a banner)
+            // while the cover hides it. Pull the cover back in front at once. Lock if the other app
+            // still has focus 1.5 s later, or if apps keep coming forward. Apps that bring
+            // themselves forward once (Slack did, 21 Dec) no longer lock the owner out, and closing
+            // the password prompt, which hands focus back before the result arrives, still works.
             NSApp.activate()
             self.windows.first?.makeKeyAndOrderFront(nil)
+            if Date().timeIntervalSince(self.lastIntrusion) > 1 { self.intrusions += 1 }
+            self.lastIntrusion = Date()
+            self.log("verification: \(id) came to the front (\(self.intrusions) of \(Self.maxIntrusions)); cover pulled back")
+            if self.intrusions >= Self.maxIntrusions {
+                self.log("verification: apps keep coming to the front; locking")
+                self.report(false)
+                return
+            }
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
                 guard let self, self.active else { return }   // verified (or ended) meanwhile
-                self.log("verification: no result after \(id) came forward; locking")
+                let front = NSWorkspace.shared.frontmostApplication
+                let frontID = front?.bundleIdentifier ?? ""
+                if front?.processIdentifier == ProcessInfo.processInfo.processIdentifier
+                    || Self.authUI.contains(where: { frontID.hasPrefix($0) }) { return }
+                self.log("verification: \(frontID.isEmpty ? id : frontID) still has focus 1.5 s later; locking")
                 self.report(false)
             }
         }
