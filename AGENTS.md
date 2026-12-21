@@ -137,7 +137,7 @@ These are security properties. A change that weakens one needs an explicit reaso
 - **Detection change** (`CameraMonitor.analyse`): verify on real hardware with
   `SELFTEST=1 ./build.sh` and `open -n build/DeskGuard.app --args --selftest --out <file>
   [--seconds n]`. It uses the app's saved camera and reports detection counts, face widths and
-  what counted as "present". Add `--probe` for camera ranking, `--verifytest` for the cover and
+  what counted as "present". Add `--replay --nosnap` to run the recorded frames through `GuardCore` (armed, lock screen, waiting to arm) with the learned face-size limits and report what would fire (walk past or sit far away during it). Add `--probe` for camera ranking, `--verifytest` for the cover and
   Touch ID prompt (no lock, nothing sent).
 - **UI that covers the screen:** the cover's window level must stay below the Touch ID prompt
   (coreautha draws at layer 1000; the cover uses 999). Check with `--verifytest`.

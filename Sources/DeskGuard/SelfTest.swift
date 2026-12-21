@@ -11,6 +11,10 @@ final class SelfTest {
     private let camera = CameraMonitor()
     private var lines: [String] = []
     private var samples: [FrameSample] = []
+    /// Frames with their arrival time, analysed with the app's learned face-size limits (--replay).
+    private var timed: [(Date, FrameSample)] = []
+    private var scale = FaceScale()
+    private var scaleLoaded = false
     private let outPath: String
     private let topic: String?
     private let seconds: Double
@@ -73,7 +77,20 @@ final class SelfTest {
             let d = UserDefaults.standard
             let manual = d.string(forKey: "cameraID") ?? ""
             self.camera.preferredDeviceID = manual.isEmpty ? d.string(forKey: "autoCameraID") : manual
-            self.camera.onSample = { self.samples.append($0) }
+            self.camera.onSample = { s in
+                // Same limits as the app: the learned face size for this camera. Frames before
+                // they are applied are dropped, so every counted frame used them.
+                if !self.scaleLoaded, !self.camera.deviceID.isEmpty {
+                    self.scaleLoaded = true
+                    let all = UserDefaults.standard.dictionary(forKey: "ownerFaceWidths") as? [String: [Double]] ?? [:]
+                    self.scale = FaceScale(ownerWidth: FaceCalibration(widths: all[self.camera.deviceID] ?? []).ownerWidth)
+                    self.camera.setFaceScale(self.scale)
+                    return
+                }
+                guard self.scaleLoaded else { return }
+                self.samples.append(s)
+                self.timed.append((Date(), s))
+            }
             self.camera.onError = { self.log("camera error: \($0)") }
             self.camera.start()
             DispatchQueue.main.asyncAfter(deadline: .now() + self.seconds) { self.analyse() }
@@ -84,6 +101,9 @@ final class SelfTest {
         let n = samples.count
         log("camera used: \(camera.deviceName)")
         log("frames analysed: \(n) in \(Int(seconds))s (first 2s skipped for exposure)")
+        log(String(format: "limits: seated > %.3f, staring > %.3f, at desk > %.3f (%@)", scale.seated, scale.looking, scale.present,
+                   scale.ownerWidth.map { String(format: "learned owner face %.3f", $0) } ?? "nothing learned, fixed minimums"))
+        if CommandLine.arguments.contains("--replay") { replay() }
         log("frames with a person: \(samples.filter(\.person).count)/\(n)")
         log("frames flagged covered: \(samples.filter(\.blocked).count)/\(n)")
         log("display asleep: \(System.displayAsleep())")
@@ -101,6 +121,7 @@ final class SelfTest {
         }
         camera.snapshot { jpeg in
             self.camera.stop()
+            if CommandLine.arguments.contains("--nosnap") { self.finish(); return }
             let snapPath = (self.outPath as NSString).deletingLastPathComponent + "/deskguard-snapshot.jpg"
             if let jpeg {
                 try? jpeg.write(to: URL(fileURLWithPath: snapPath))
@@ -118,6 +139,57 @@ final class SelfTest {
                 self.log("notify: \(status)")
                 self.finish()
             }
+        }
+    }
+
+    /// Runs the recorded frames through GuardCore, as if they had happened while armed, at the
+    /// lock screen, and while waiting for the owner to leave, and reports what would have fired.
+    private func replay() {
+        guard let first = timed.first?.0 else { log("replay: no frames"); return }
+        var cfg = GuardConfig()
+        cfg.lockedGraceSeconds = Double(Settings.shared.lockedGraceSeconds)
+        cfg.alternateCameras = 0
+        let base = Date()
+        func at(_ d: Date) -> Date { base.addingTimeInterval(30 + d.timeIntervalSince(first)) }
+        func names(_ a: [GuardAction]) -> String { a.isEmpty ? "nothing" : a.map { "\($0)" }.joined(separator: ", ") }
+
+        // Armed, owner gone: 16 s of empty frames, then the recording.
+        var w = GuardCore()
+        _ = w.arm(byIdle: false, config: cfg)
+        for i in 0..<48 { _ = w.sample(FrameSample(person: false, blocked: false), now: base.addingTimeInterval(Double(i) / 3), config: cfg) }
+        var wa: [GuardAction] = []
+        var firedAt: Double?
+        for (d, s) in timed {
+            let a = w.sample(s, now: at(d), config: cfg)
+            if !a.isEmpty, firedAt == nil { firedAt = d.timeIntervalSince(first) }
+            wa += a
+        }
+        log("replay while armed: \(names(wa))\(firedAt.map { String(format: " (after %.1f s)", $0) } ?? "")")
+
+        // At the lock screen.
+        var l = GuardCore()
+        _ = l.screenDidLock(config: cfg)
+        var la: [GuardAction] = []
+        for (d, s) in timed { la += l.sample(s, now: at(d), config: cfg) }
+        log("replay at lock screen (grace \(Int(cfg.lockedGraceSeconds)) s): \(names(la))")
+
+        // Waiting for the owner to leave: do these frames hold it off?
+        var g = GuardCore()
+        _ = g.arm(byIdle: false, config: cfg)
+        var longestHold = 0.0, holdStart: Date?
+        for (d, s) in timed {
+            _ = g.sample(s, now: at(d), config: cfg)
+            let holds = s.present || s.person || s.looking || s.seated
+            if holds { holdStart = holdStart ?? d; longestHold = max(longestHold, d.timeIntervalSince(holdStart!)) } else { holdStart = nil }
+        }
+        log(String(format: "replay while waiting to arm: %@ (longest stretch counted as 'someone at the desk': %.1f s)",
+                   g.mode == .watching ? "started watching" : "still waiting", longestHold))
+        let faces = timed.map(\.1.faceWidth).filter { $0 > 0 }.sorted()
+        if !faces.isEmpty {
+            log(String(format: "faces: %d/%d frames, width %.3f-%.3f, median %.3f; seated %d, staring %d, at desk %d, body only %d",
+                       faces.count, timed.count, faces.first!, faces.last!, faces[faces.count / 2],
+                       timed.filter(\.1.seated).count, timed.filter(\.1.looking).count,
+                       timed.filter(\.1.present).count, timed.filter { $0.1.present && $0.1.faceWidth == 0 }.count))
         }
     }
 
