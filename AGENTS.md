@@ -71,7 +71,8 @@ A covered camera first switches to another untried camera (`.switchCamera`, neve
 only when none is left, or the new one shows nothing within 7 s, does it alert.
 No camera frame within 30 s of arming switches to keyboard-only watching (`keyboardOnly`, one
 `.cameraUnavailable` alert); the first frame that arrives ends it. `cameraLost` is ignored in that
-mode, since retries failing is expected there.
+mode, since retries failing is expected there. Frames that stop after arriving (no error, no
+disconnect) for 20 s while armed and unlocked do the same, and restart the camera (`.restartCamera`).
 
 While waiting for the owner to leave, typing after the desk has been empty for 10 s
 (`arrivedSeconds`) is someone who sat down after the owner left: it alerts like typing while watching.
@@ -98,7 +99,9 @@ frame and tick, so nothing slow belongs in it).
 These are security properties. A change that weakens one needs an explicit reason in the PR.
 
 1. **Alert first, then verify, then lock.** The owner's phone gets the alert before anything
-   else; a failed, cancelled or timed-out verification always ends locked.
+   else; a failed, cancelled or timed-out verification always ends locked. The cover stays up
+   until the window server confirms the lock (`verifyLocked`); if neither lock call works in 6 s
+   the owner gets an urgent "did not lock" push.
 2. **Nothing may end verification except Touch ID / password success.** Quitting DeskGuard or
    `disarm()` while `verifying` must lock (or be refused). Another app coming to the front pulls
    the cover back and locks unless an auth result arrives within 1.5 s (closing the password
@@ -113,7 +116,8 @@ These are security properties. A change that weakens one needs an explicit reaso
    attach a camera image unless that setting is on.
 6. **Secrets stay in the Keychain:** ntfy server, topic, token, Slack webhook. Never log them,
    never put them in UserDefaults, never commit them.
-7. **Alerts:** HTTPS only (or `http://localhost`), no redirects, topic limited to
+7. **Alerts:** HTTPS only (or plain HTTP to localhost, 127.0.0.1 or ::1, checked on the parsed
+   host in `Notifier.validatedURL`, never a string prefix), no redirects, topic limited to
    `[A-Za-z0-9_-]{1,64}`, header values ASCII-only.
 8. **Releases are ad-hoc signed** (`release.sh` forces `SIGN_ID=-`). Never ship a DMG signed with
    a personal development certificate: it publishes the owner's name and team ID.

@@ -652,6 +652,33 @@ scenario("owner looks away briefly after auto-arm, then types: disarms quietly a
     check(a == [.stopCamera] && g.mode == .disarmed, "got \(a)")
 }
 
+scenario("camera stalls after working: one alert, keyboard-only, restart; frames back resume") {
+    var (g, t) = watchingCore()
+    var out: [GuardAction] = []
+    for _ in 0..<38 { out += g.tick(idle: 200, now: t, config: testConfig()); t = t.addingTimeInterval(0.5) }   // 19 s
+    check(out.isEmpty, "under 20 s: \(out)")
+    for _ in 0..<4 { out += g.tick(idle: 200, now: t, config: testConfig()); t = t.addingTimeInterval(0.5) }
+    check(out == [.alert(.cameraUnavailable), .restartCamera] && g.keyboardOnly, "got \(out)")
+    let k = g.tick(idle: 0.1, now: t, config: testConfig())
+    check(k == started(.keyboardUsed), "keyboard still watched: \(k)")
+    var (h, t2) = watchingCore()
+    for _ in 0..<60 { _ = h.tick(idle: 200, now: t2, config: testConfig()); t2 = t2.addingTimeInterval(0.5) }
+    (_, t2) = feed(&h, empty, count: 3, from: t2)
+    check(!h.keyboardOnly && h.mode == .watching, "frames back: normal watching")
+}
+
+scenario("camera stall: not while locked, not across sleep") {
+    var (g, t) = watchingCore()
+    _ = g.screenDidLock(config: testConfig())
+    var out: [GuardAction] = []
+    for _ in 0..<80 { out += g.tick(idle: 200, now: t, config: testConfig()); t = t.addingTimeInterval(0.5) }
+    check(out.isEmpty, "locked: lock-screen rules only: \(out)")
+    var (h, t2) = watchingCore()
+    out = h.tick(idle: 200, now: t2.addingTimeInterval(600), config: testConfig())   // woke after 10 min
+    out += h.tick(idle: 200, now: t2.addingTimeInterval(601), config: testConfig())
+    check(out.isEmpty, "woke from sleep: fresh 20 s: \(out)")
+}
+
 scenario("display turns off and a dark room goes black: not 'covered'; covering afterwards still is") {
     var (g, t) = watchingCore()
     g.lightingChanged()

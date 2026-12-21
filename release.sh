@@ -7,7 +7,7 @@ set -euo pipefail
 cd "$(dirname "$0")"
 
 VERSION=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" Resources/Info.plist)
-SIGN_ID="-" ./build.sh
+SELFTEST= SIGN_ID="-" ./build.sh   # never ship the diagnostics build
 
 STAGE=build/dmg
 DMG="build/DeskGuard-$VERSION.dmg"

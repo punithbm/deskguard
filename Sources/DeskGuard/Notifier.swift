@@ -94,8 +94,21 @@ enum Notifier {
     private static func ntfyURL(server: String, topic: String) -> URL? {
         var base = server.trimmingCharacters(in: .whitespaces)
         while base.hasSuffix("/") { base.removeLast() }
-        guard base.hasPrefix("https://") || base.hasPrefix("http://localhost") else { return nil }
-        return URL(string: "\(base)/\(topic)")   // topic is validated to [A-Za-z0-9_-]
+        return validatedURL("\(base)/\(topic)")   // topic is validated to [A-Za-z0-9_-]
+    }
+
+    /// HTTPS to any host, or plain HTTP to this Mac only. Parsed, not prefix-matched:
+    /// "http://localhost.example.com" or "http://localhost@example.com" start with
+    /// "http://localhost" but go elsewhere in the clear.
+    static func validatedURL(_ string: String) -> URL? {
+        guard let c = URLComponents(string: string), let scheme = c.scheme?.lowercased(),
+              let host = c.host?.lowercased(), !host.isEmpty,
+              c.user == nil, c.password == nil, let url = c.url else { return nil }
+        switch scheme {
+        case "https": return url
+        case "http": return ["localhost", "127.0.0.1", "::1", "[::1]"].contains(host) ? url : nil
+        default: return nil
+        }
     }
 
     private static func outcome(_ name: String, _ resp: URLResponse?, _ err: Error?) -> String {

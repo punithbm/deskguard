@@ -121,6 +121,8 @@ enum GuardAction: Equatable {
     case alert(AlertKind)
     /// Restart capture on the next untried camera.
     case switchCamera
+    /// Stop and start the current camera (frames stopped arriving).
+    case restartCamera
     /// Cover the screens and ask for Touch ID / password; ends with verified() or verificationFailed().
     case startVerification, endVerification
     /// "The owner has been alerted. Verify within N seconds or this Mac will lock."
@@ -162,6 +164,10 @@ struct GuardCore {
     /// When the camera was asked to start, and whether any frame has arrived since.
     private var cameraStartedAt: Date?
     private var frameSinceStart = false
+    /// Last analysed frame. Frames that stop after the first one are a stall, not "nobody there".
+    private var lastFrameAt: Date?
+    /// Analysis runs at least once a second; this long without a frame means the camera stalled.
+    static let frameStallSeconds: Double = 20
     /// Watching with keyboard and trackpad only, because the camera gives no picture.
     private(set) var keyboardOnly = false
     /// No picture this long after arming means the camera is unavailable.
@@ -233,6 +239,7 @@ struct GuardCore {
             resetDetection()
             cameraStartedAt = lastTickAt
             frameSinceStart = false
+            lastFrameAt = nil
             return [.startCamera]
         }
         if !want && cameraOn {
@@ -279,7 +286,10 @@ struct GuardCore {
     }
 
     /// The camera was restarted (e.g. after sleep); old timers no longer apply.
-    mutating func cameraRestarted() { resetDetection() }
+    mutating func cameraRestarted() {
+        resetDetection()
+        if lastFrameAt != nil { lastFrameAt = lastTickAt }   // give the restarted camera a fresh 20 s
+    }
 
     // MARK: Idle and input (call about twice a second)
 
@@ -294,6 +304,7 @@ struct GuardCore {
             let switching = switchingSince
             resetDetection()
             switchingSince = switching
+            if lastFrameAt != nil { lastFrameAt = now }   // no frames while asleep is not a stall
         }
         let inputHappened = !slept && (lastIdle.map { idle + 0.3 < $0 } ?? false)   // idle counter went back down
         lastIdle = idle
@@ -307,6 +318,17 @@ struct GuardCore {
             keyboardOnly = true
             alertSentThisCycle = true
             return [.alert(.cameraUnavailable)]
+        }
+
+        // Frames stopped after arriving (no error, no disconnect): without this the camera
+        // could watch nothing until the owner comes back. Same fallback as no picture at all.
+        if mode == .watching || mode == .waitingForLeave, cameraOn, !screenLocked, !keyboardOnly,
+           frameSinceStart, switchingSince == nil, let last = lastFrameAt,
+           now.timeIntervalSince(last) >= Self.frameStallSeconds {
+            mode = .watching
+            keyboardOnly = true
+            alertSentThisCycle = true
+            return [.alert(.cameraUnavailable), .restartCamera]
         }
 
         if mode == .verifying, let started = verifyStarted,
@@ -366,6 +388,7 @@ struct GuardCore {
     mutating func sample(_ s: FrameSample, now: Date, config: GuardConfig) -> [GuardAction] {
         guard cameraOn else { return [] }
         frameSinceStart = true
+        lastFrameAt = now
         if keyboardOnly { keyboardOnly = false }   // the camera is back: watch normally again
         lastSampleBlocked = s.blocked
         if !s.blocked { seenClearFrame = true }

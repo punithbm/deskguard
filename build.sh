@@ -11,6 +11,10 @@ cd "$(dirname "$0")"
 source toolchain-fix/flags.sh
 
 FLAGS=(-O -swift-version 5 -target arm64-apple-macos14.0)
+if [[ "${SELFTEST:-}" == "1" && "${1:-}" == "install" ]]; then
+  echo "Refusing to install a diagnostics build (SELFTEST=1). Run it from build/ instead." >&2
+  exit 1
+fi
 if [[ "${SELFTEST:-}" == "1" ]]; then
   FLAGS+=(-D DESKGUARD_SELFTEST)
   echo "Including self-test diagnostics (do not install this build for daily use)"

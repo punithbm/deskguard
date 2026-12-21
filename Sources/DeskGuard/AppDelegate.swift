@@ -159,11 +159,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     camera.preferredDeviceID = next.uniqueID
                     camera.start()
                 }
+            case .restartCamera:
+                EventLog.write("camera stopped sending frames; restarting it")
+                camera.stop()
+                DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
+                    guard let self, self.core.cameraOn else { return }
+                    self.camera.start()
+                }
             case .startVerification:
                 let photo = settings.sendPhotos && actions.contains { if case .alert(let k) = $0 { return k.withPhoto } else { return false } }
                 verification.start(seconds: settings.lockedGraceSeconds, withPhoto: photo)
             case .endVerification:
-                verification.dismiss()
+                // Failed or timed out: the cover stays up until the lock is confirmed, so a lock
+                // call that does not take never leaves the Mac open (see verifyLocked).
+                if !actions.contains(.lockScreen) { verification.dismiss() }
                 pendingWarning?.cancel()   // verified within 5 s: never spoken
                 pendingWarning = nil
                 System.stopSpeaking()      // verified (or locked): stop the warning mid-sentence
@@ -391,12 +400,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         perform(core.screenDidUnlock(idle: System.idleSeconds(), config: config))
     }
 
-    /// Checks the lock took; tries the fallback once if it did not.
-    private func verifyLocked() {
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
-            guard !System.isScreenLocked() else { return }
+    /// Keeps the verification cover up until the window server confirms the lock. Tries the
+    /// fallback after 2 s. If neither works within 6 s the owner gets an urgent push and the
+    /// cover goes, so the owner is not trapped behind it either.
+    private func verifyLocked(elapsed: Double = 0) {
+        if System.isScreenLocked() {
+            verification.dismiss()
+            return
+        }
+        if elapsed >= 6 {
+            EventLog.write("screen did not lock after the fallback either")
+            Notifier.send(title: "Your Mac did not lock",
+                          message: "\(System.hostName): verification failed but locking did not work. Check it now.",
+                          image: nil, priority: 5) { status in EventLog.write("lock failure alert: \(status)") }
+            verification.dismiss()
+            return
+        }
+        if elapsed == 2 {
             EventLog.write("screen did not lock; trying fallback")
             System.lockFallback()
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+            self?.verifyLocked(elapsed: elapsed + 0.5)
         }
     }
 
