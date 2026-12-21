@@ -459,7 +459,7 @@ scenario("lid half closed, then you leave: dark from arming, no alert, still sta
 scenario("camera covered while arming, after a clear view: one warning alert, no lock") {
     var g = GuardCore()
     _ = g.arm(byIdle: true, config: testConfig())
-    var (_, t) = feed(&g, person, count: 3, from: t0)       // clear view of you first
+    let (_, t) = feed(&g, person, count: 3, from: t0)       // clear view of you first
     let (a1, t1) = feed(&g, dark, count: 30, from: t)       // ~9.9 s
     check(a1.isEmpty, "under 10 s: \(a1)")
     let (a2, t2) = feed(&g, dark, count: 2, from: t1)
