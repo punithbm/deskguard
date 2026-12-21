@@ -444,10 +444,23 @@ scenario("camera lost while disarmed or waiting: no alarm") {
     check(g.cameraLost(now: t0).isEmpty && g.mode == .waitingForLeave, "waiting")
 }
 
-scenario("camera covered from the moment of arming: one warning alert, no lock") {
+scenario("lid half closed, then you leave: dark from arming, no alert, still starts watching") {
     var g = GuardCore()
     _ = g.arm(byIdle: true, config: testConfig())
-    let (a1, t1) = feed(&g, dark, count: 30, from: t0)      // ~9.9 s
+    let (a, t) = feed(&g, dark, count: 60, from: t0)        // 20 s of keyboard deck
+    check(a.isEmpty && g.mode == .watching, "no alert, watching: \(a), \(g.mode)")
+    let (b, t2) = feed(&g, dark, count: 300, from: t)       // stays half closed
+    check(b.isEmpty, "never 'covered': \(b)")
+    // Someone opens the lid and sits down: seen as usual.
+    let (c, _) = feed(&g, person, count: 8, from: t2)
+    check(c == started(.personSat), "lid opened, someone sits: \(c)")
+}
+
+scenario("camera covered while arming, after a clear view: one warning alert, no lock") {
+    var g = GuardCore()
+    _ = g.arm(byIdle: true, config: testConfig())
+    var (_, t) = feed(&g, person, count: 3, from: t0)       // clear view of you first
+    let (a1, t1) = feed(&g, dark, count: 30, from: t)       // ~9.9 s
     check(a1.isEmpty, "under 10 s: \(a1)")
     let (a2, t2) = feed(&g, dark, count: 2, from: t1)
     check(a2 == [.alert(.coveredWhileArming)], "got \(a2)")

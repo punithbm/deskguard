@@ -402,7 +402,10 @@ struct GuardCore {
 
         switch mode {
         case .waitingForLeave:
-            if s.blocked && config.detectBlockedCamera {
+            // Dark from the moment of arming is a half-closed lid (the camera sees the keyboard) or
+            // a dark room, like `covered` while watching: no warning, and it does not hold off
+            // watching. Only a clear view that then goes dark is someone covering the camera.
+            if covered {
                 if blockedSince == nil { blockedSince = now }
                 if !armingCoveredAlerted, now.timeIntervalSince(blockedSince!) >= Self.armingCoveredSeconds {
                     armingCoveredAlerted = true
@@ -413,7 +416,7 @@ struct GuardCore {
             }
             // Anyone who could trigger the staring rule counts as still here: otherwise you, sitting
             // across the room facing the Mac, look "gone" and then set off the alarm yourself.
-            if s.present || s.person || s.looking || s.seated || s.blocked {
+            if s.present || s.person || s.looking || s.seated || covered {
                 noPersonSince = nil
             } else {
                 if noPersonSince == nil { noPersonSince = now }

@@ -65,6 +65,9 @@ so the owner coming back gets one push, not two.
 Analysis runs at 3 fps with someone in view and 1 fps when the scene is empty, so measure gaps
 in `GuardCore` in seconds, never in frame counts.
 
+A camera that is dark from the moment of arming (half-closed lid, dark room) is not "covered":
+no `coveredWhileArming` alert and it does not hold off watching. Only clear, then dark, counts.
+
 Triggers while `watching`: seated 2 s, staring 8 s (70% of frames), camera covered 3 s, camera
 lost, any keyboard or trackpad input. Each sends the alert first, then starts verification.
 A covered camera first switches to another untried camera (`.switchCamera`, never the iPhone);
