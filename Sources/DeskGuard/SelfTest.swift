@@ -91,7 +91,7 @@ final class SelfTest {
         log("  reasons: \(CameraMonitor.debugPresentReasons.sorted { $0.key < $1.key }.map { "\($0.key) \($0.value)" }.joined(separator: ", "))")
         let widths = CameraMonitor.debugFaceWidths
         if !widths.isEmpty {
-            log(String(format: "largest face width per frame: %.3f-%.3f, median %.3f (seated > 0.10, staring > 0.06)",
+            log(String(format: "largest face width per frame: %.3f-%.3f, median %.3f (uncalibrated limits: seated > 0.10, staring > 0.08; calibrated: 0.75x and 0.70x the owner median)",
                        widths.min()!, widths.max()!, widths.sorted()[widths.count / 2]))
         } else { log("no faces seen") }
         let st = CameraMonitor.debugStats

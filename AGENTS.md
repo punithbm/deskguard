@@ -73,8 +73,24 @@ No camera frame within 30 s of arming switches to keyboard-only watching (`keybo
 `.cameraUnavailable` alert); the first frame that arrives ends it. `cameraLost` is ignored in that
 mode, since retries failing is expected there.
 
+While waiting for the owner to leave, typing after the desk has been empty for 10 s
+(`arrivedSeconds`) is someone who sat down after the owner left: it alerts like typing while watching.
+Typing sooner disarms an idle-arm as before (the owner never left).
+
+Face-size limits are per camera (`FaceScale`): 0.75x (seated) and 0.70x (staring, at desk) the
+owner's median seated face width, learned while waiting for them to leave (`FaceCalibration`,
+UserDefaults `ownerFaceWidths`, capped), never below the fixed minimums 0.10 / 0.08 / 0.10. Face
+width depends on the lens, so fixed limits let people at the next desk count as seated on one
+camera and missed the owner on another.
+
+Sleep: the tick runs every 0.5 s while awake; a longer gap means the Mac slept (a DarkWake posts
+no `didWakeNotification`). Presence and covered timers reset and the idle-counter reset on waking
+is not input; a running verification still times out and locks. Without this, closing the lid at
+the lock screen sent a lock-screen alert at every DarkWake all night.
+
 Battery: keep the camera off unless armed, the sensor at 5 fps, analysis at 1 fps when the scene
-is empty (3 fps otherwise), and avoid per-frame work on the main thread (`config` is read on every
+is empty (3 fps otherwise, and for 3 s after the last detection: dropping to 1 fps on one missed
+frame restarted the 2 s seated timer), and avoid per-frame work on the main thread (`config` is read on every
 frame and tick, so nothing slow belongs in it).
 
 ## Rules that must not break

@@ -126,8 +126,18 @@ final class CameraMonitor: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
         return currentInput != nil
     }
 
-    /// Set on the capture queue: whether the last analysed frame showed anything.
-    private var sceneActive = true
+    /// Set on the capture queue: when an analysed frame last showed anything.
+    private var lastActiveAt = Date()
+    /// Keep 3 fps this long after the last detection. Dropping to 1 fps on one missed frame made
+    /// the next frame arrive 1.3 s later, which restarted the seated timer (it allows 0.8 s).
+    private static let activeHoldSeconds: Double = 3
+    /// Face-size limits for the current camera; read and written on `queue`.
+    private var faceScale = FaceScale()
+
+    /// Limits learned for the camera in use (see `FaceCalibration`).
+    func setFaceScale(_ scale: FaceScale) {
+        queue.async { [self] in faceScale = scale }
+    }
 
     /// Run the sensor at about 5 fps instead of 30: fewer frames to capture, convert and drop.
     private static func limitFrameRate(_ device: AVCaptureDevice) {
@@ -144,6 +154,7 @@ final class CameraMonitor: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
         let now = Date()
         // 3 frames a second while something is in view, 1 a second when the scene is empty:
         // most of the time away nothing is there, and Vision is the main CPU cost.
+        let sceneActive = now.timeIntervalSince(lastActiveAt) < Self.activeHoldSeconds
         guard now.timeIntervalSince(lastProcessed) >= (sceneActive ? 0.33 : 1.0),
               let pb = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
         lastProcessed = now
@@ -156,8 +167,10 @@ final class CameraMonitor: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
         let st = Self.lumaStats(pb)
         DispatchQueue.main.async { CameraMonitor.debugStats.append((st.mean, st.regionSpread)) }
         #endif
-        let sample = Self.analyse(pb).sample
-        sceneActive = sample.person || sample.looking || sample.seated || sample.blocked || sample.present
+        let sample = Self.analyse(pb, scale: faceScale).sample
+        if sample.person || sample.looking || sample.seated || sample.blocked || sample.present || sample.faceWidth > 0 {
+            lastActiveAt = now
+        }
         let gen = queueGeneration
         DispatchQueue.main.async {
             guard gen == self.generation else { return }   // from a camera we have since replaced
@@ -167,7 +180,7 @@ final class CameraMonitor: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
 
     /// Person and covered-lens detection for one frame. `faceArea` is the largest face's share
     /// of the frame (0 if none), used to rank cameras.
-    static func analyse(_ pb: CVPixelBuffer) -> (sample: FrameSample, faceArea: Double) {
+    static func analyse(_ pb: CVPixelBuffer, scale: FaceScale = FaceScale()) -> (sample: FrameSample, faceArea: Double) {
         let (mean, regionSpread) = lumaStats(pb)
         // Covered lens: every region of the image is about the same (nothing reaches the sensor).
         // A dark room still has structure (screen glow, windows, edges), so regions differ.
@@ -180,7 +193,7 @@ final class CameraMonitor: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
 
         // Size filters keep people walking past in the background from counting.
         let faceBoxes = (faces.results ?? []).map(\.boundingBox)
-        let closeFace = faceBoxes.contains { $0.width > 0.10 }
+        let closeFace = faceBoxes.contains { $0.width > scale.present }
         // Body detection (someone with their face hidden) only when no close face was found.
         var closeBody = false
         var someBody = false
@@ -204,12 +217,13 @@ final class CameraMonitor: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
         func facing(_ f: VNFaceObservation) -> Bool { abs(f.yaw?.doubleValue ?? 0) <= 0.8 }   // about 45 degrees
         let seated = (faces.results ?? []).contains { f in
             let b = f.boundingBox
-            return b.width > 0.10 && b.midX > 0.12 && b.midX < 0.88 && facing(f)
+            return b.width > scale.seated && b.midX > 0.12 && b.midX < 0.88 && facing(f)
         }
         // Standing nearby and facing the Mac, anywhere in the frame. People across the room
-        // (smaller faces) do not count: one sitting about 2 m away set this off at 0.06.
-        // Standing at the desk is about 0.08-0.12; seated is 0.10-0.15; across the room is smaller.
-        let looking = (faces.results ?? []).contains { $0.boundingBox.width > 0.08 && facing($0) }
+        // (smaller faces) do not count: one sitting about 2 m away set this off at 0.06, and
+        // someone at about 1.5 m at 0.093 on a camera where the owner measures 0.15-0.18.
+        // Without calibration: standing at the desk is about 0.08-0.12, seated 0.10-0.15.
+        let looking = (faces.results ?? []).contains { $0.boundingBox.width > scale.looking && facing($0) }
         let faceWidth = faceBoxes.map { Double($0.width) }.max() ?? 0
         let present = closeFace || closeBody || someBody
         #if DESKGUARD_SELFTEST

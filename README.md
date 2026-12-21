@@ -19,7 +19,9 @@ It does not recognise faces. Any person who sits down triggers it, you included.
 the login password or Apple Watch approval is the identity check.
 
 1. Someone is seated for 2 s, or stands facing the Mac for 8 s (or types, or covers or
-   unplugs the camera). People walking past do not count.
+   unplugs the camera). People walking past do not count. "Seated" means about as close as you:
+   DeskGuard learns your face size on each camera while you are still at the desk, so people at
+   the next desk or across the room are not counted.
 2. Your phone gets the alert **immediately** (with their photo, if photos are on).
 3. Every screen is covered with "Verify it's you" and the system Touch ID / password prompt.
    After 5 s (so you can verify quietly) it says: "The owner has been alerted. Verify with

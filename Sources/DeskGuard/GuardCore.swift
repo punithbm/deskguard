@@ -22,6 +22,56 @@ struct FrameSample: Equatable {
     var present: Bool = false
 }
 
+/// Face-size limits for one camera, as a share of the frame width. A face's size depends on the
+/// lens as much as on distance (0.14-0.18 seated on one camera, smaller on a wider one), so once
+/// the owner's own seated face width on this camera is known the limits follow it. They never go
+/// below the fixed minimums, so an unknown camera behaves as before.
+struct FaceScale: Equatable {
+    /// Median face width of the owner sitting at the Mac, nil until learned.
+    var ownerWidth: Double?
+
+    static let minSeated = 0.10
+    static let minLooking = 0.08
+    static let minPresent = 0.10
+    /// Someone 1.3x further away than the owner (an arm's length back) still counts as sitting;
+    /// someone at the next desk or across the room does not.
+    static let seatedShare = 0.75
+    static let nearShare = 0.70
+
+    /// Learned widths live in UserDefaults, which other local processes can edit. Capped so a
+    /// planted value cannot raise the limits until nobody is ever seen (seated owner: up to ~0.25).
+    static let maxOwnerWidth = 0.30
+    private var owner: Double { min(Self.maxOwnerWidth, ownerWidth ?? 0) }
+
+    var seated: Double { max(Self.minSeated, owner * Self.seatedShare) }
+    var looking: Double { max(Self.minLooking, owner * Self.nearShare) }
+    var present: Double { max(Self.minPresent, owner * Self.nearShare) }
+}
+
+/// Learns the owner's seated face width on one camera from faces seen while DeskGuard waits for
+/// them to leave. The median of many frames: a stranger in a few of them barely moves it, and the
+/// limits never drop below the fixed minimums whatever it learns.
+struct FaceCalibration: Equatable {
+    private(set) var widths: [Double] = []
+    static let maxSamples = 300
+    static let minSamples = 30
+
+    init(widths: [Double] = []) { for w in widths { add(w) } }
+
+    /// Only faces at least as big as a seated face would be with no calibration.
+    mutating func add(_ width: Double) {
+        guard width >= FaceScale.minSeated, width <= 0.6 else { return }
+        widths.append(width)
+        if widths.count > Self.maxSamples { widths.removeFirst(widths.count - Self.maxSamples) }
+    }
+
+    var ownerWidth: Double? {
+        guard widths.count >= Self.minSamples else { return nil }
+        let sorted = widths.sorted()
+        return sorted[sorted.count / 2]
+    }
+}
+
 struct GuardConfig {
     var autoArmOnIdle = true
     var idleSeconds: Double = 60
@@ -102,6 +152,8 @@ struct GuardCore {
     private var blockedSince: Date?
     private var seenClearFrame = false
     private var lockedPersonSince: Date?
+    /// Last lock-screen frame with a person in it, so one missed frame does not restart the timer.
+    private var lastLockedPersonAt: Date?
     private var lastLockedPersonAlert = Date.distantPast
     private var lastBlockedAlert = Date.distantPast
     private var alertSentThisCycle = false
@@ -124,6 +176,12 @@ struct GuardCore {
     private var armingCoveredAlerted = false
 
     static let leaveSeconds: Double = 15   // you have to be out of view this long; looking away is not leaving
+    /// Nobody at the desk this long, then typing: someone arrived, not the owner who never left.
+    static let arrivedSeconds: Double = 10
+    /// Gap in seated frames that restarts the 2 s timer: one missed frame at 3 fps does not, and
+    /// CameraMonitor keeps 3 fps for a few seconds after a detection so a miss stays one frame.
+    /// Longer would let a face-like false positive in 1 frame of 3 trigger.
+    static let seatedGap: Double = 0.8
     /// How long someone must be seated before it locks. Walking past takes less.
     static let seatedSeconds: Double = 2
     /// Standing and staring at the Mac. Walking past takes a second or two.
@@ -134,6 +192,11 @@ struct GuardCore {
     /// How long a newly selected camera has to show a clear picture.
     static let switchSettleSeconds: Double = 7
     static let lockedPersonCooldown: Double = 120
+    /// A person missing from the lock-screen picture this long means they left.
+    static let lockedPersonGap: Double = 2
+    /// The tick runs every 0.5 s while the Mac is awake. A longer gap means it slept (lid closed,
+    /// or a DarkWake between sleeps): every timer started before the gap is stale.
+    static let sleepGapSeconds: Double = 5
     static let lockedCoveredCooldown: Double = 300
 
     // MARK: Arming
@@ -198,6 +261,7 @@ struct GuardCore {
         seenClearFrame = false
         lastSampleBlocked = false
         lockedPersonSince = nil
+        lastLockedPersonAt = nil
         lockedInputSeen = false
     }
 
@@ -220,7 +284,18 @@ struct GuardCore {
     // MARK: Idle and input (call about twice a second)
 
     mutating func tick(idle: TimeInterval, now: Date, config: GuardConfig) -> [GuardAction] {
-        let inputHappened = lastIdle.map { idle + 0.3 < $0 } ?? false   // idle counter went back down
+        // Woke from sleep (a DarkWake does not post didWakeNotification): timers that ran across the
+        // sleep would fire at once, and waking resets the idle counter, which is not someone typing.
+        // Verification still times out (and locks) across a sleep.
+        let slept = lastTickAt.map { now.timeIntervalSince($0) > Self.sleepGapSeconds } ?? false
+        if slept {
+            // Presence and covered-lens timers only. A pending camera switch keeps its deadline,
+            // or a covered camera plus a closed lid would never alert.
+            let switching = switchingSince
+            resetDetection()
+            switchingSince = switching
+        }
+        let inputHappened = !slept && (lastIdle.map { idle + 0.3 < $0 } ?? false)   // idle counter went back down
         lastIdle = idle
         lastTickAt = now
         if cameraOn, cameraStartedAt == nil { cameraStartedAt = now }
@@ -249,6 +324,12 @@ struct GuardCore {
                 lockedPersonSince = now
                 lockedInputSeen = true
             }
+            // Input started the timer, but it only counts while someone is still there: recent
+            // input, or a person in the picture. One stray event (closing the lid) is not a person.
+            if lockedInputSeen, idle >= config.lockedGraceSeconds, !lockedPersonRecent(now) {
+                lockedPersonSince = nil
+                lockedInputSeen = false
+            }
             if lockedInputSeen, let since = lockedPersonSince,
                now.timeIntervalSince(since) >= config.lockedGraceSeconds,
                now.timeIntervalSince(lastLockedPersonAlert) >= Self.lockedPersonCooldown {
@@ -263,6 +344,13 @@ struct GuardCore {
         case .disarmed:
             if config.autoArmOnIdle && idle >= config.idleSeconds { return arm(byIdle: true, config: config) }
         case .waitingForLeave:
+            // The desk has been empty a while and someone types: they sat down after the owner
+            // left, before the 15 s were up. Treat it like typing while watching.
+            if inputHappened, config.inputTriggers, let gone = noPersonSince,
+               now.timeIntervalSince(gone) >= Self.arrivedSeconds {
+                mode = .watching
+                return triggerAlarm(.keyboardUsed, now: now)
+            }
             // Auto-armed while you were reading: any input means you are still here.
             if armedByIdle && inputHappened { return disarm(config: config) }
         case .watching:
@@ -329,7 +417,7 @@ struct GuardCore {
             // Gaps are measured in time, not frames: analysis slows to 1 frame a second when the
             // scene empties, so "4 missed frames" could mean 4 seconds gone.
             if s.seated {
-                if let last = lastSeatedAt, now.timeIntervalSince(last) > 0.8 { seatedSince = nil }
+                if let last = lastSeatedAt, now.timeIntervalSince(last) > Self.seatedGap { seatedSince = nil }
                 if seatedSince == nil { seatedSince = now }
                 lastSeatedAt = now
                 seatedMisses = 0
@@ -339,7 +427,7 @@ struct GuardCore {
             } else {
                 // One missed frame (a blink, a head turn) does not restart the timer; a longer gap does.
                 seatedMisses += 1
-                if let last = lastSeatedAt, now.timeIntervalSince(last) > 0.8 { seatedSince = nil }
+                if let last = lastSeatedAt, now.timeIntervalSince(last) > Self.seatedGap { seatedSince = nil }
             }
             // Standing and staring: 8 s with the face toward the Mac in at least 70% of frames.
             // Short glances away are fine; a flickering one-frame detection is not.
@@ -376,6 +464,9 @@ struct GuardCore {
     private mutating func sampleWhileLocked(_ s: FrameSample, covered: Bool, now: Date, config: GuardConfig) -> [GuardAction] {
         var out: [GuardAction] = []
         if s.person {
+            // Back after a gap (left, or no frames while asleep): start the grace period again.
+            if !lockedInputSeen, !lockedPersonRecent(now) { lockedPersonSince = nil }
+            lastLockedPersonAt = now
             if lockedPersonSince == nil { lockedPersonSince = now }
             if now.timeIntervalSince(lockedPersonSince!) >= config.lockedGraceSeconds,
                now.timeIntervalSince(lastLockedPersonAlert) >= Self.lockedPersonCooldown {
@@ -383,8 +474,8 @@ struct GuardCore {
                 alertSentThisCycle = true
                 out.append(.alert(.personAtLockScreen))
             }
-        } else if !lockedInputSeen {
-            lockedPersonSince = nil
+        } else if !lockedInputSeen, !lockedPersonRecent(now) {
+            lockedPersonSince = nil   // gone for a while, not one missed frame
         }
 
         if covered {
@@ -399,6 +490,11 @@ struct GuardCore {
             blockedSince = nil
         }
         return out
+    }
+
+    private func lockedPersonRecent(_ now: Date) -> Bool {
+        guard let last = lastLockedPersonAt else { return false }
+        return now.timeIntervalSince(last) <= Self.lockedPersonGap
     }
 
     /// Alerts the owner at once (with a photo where useful), then asks whoever is at the Mac to

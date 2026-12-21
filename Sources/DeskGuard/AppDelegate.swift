@@ -33,6 +33,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var cancellables: Set<AnyCancellable> = []
     private var lastCameraRestart = Date.distantPast
     private var choosingCamera = false
+    /// The owner's face size on the camera in use, learned while waiting for them to leave.
+    private var calibration = FaceCalibration()
+    private var calibrationCameraID = ""
+    private var lastCalibrationSample = Date.distantPast
+    private var unsavedCalibration = 0
+    private static let calibrationKey = "ownerFaceWidths"
 
     private var config: GuardConfig {
         GuardConfig(
@@ -64,6 +70,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let asleep = System.displayAsleep()
             if asleep && !self.displayWasAsleep { self.core.lightingChanged() }
             self.displayWasAsleep = asleep
+            self.learnFaceSize(s)
             let actions = self.core.sample(s, now: Date(), config: self.config)
             if self.core.mode == .waitingForLeave {
                 if self.waitingSince == nil { self.waitingSince = Date() }
@@ -77,8 +84,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 self.waitingSince = nil
             }
             if actions.contains(.startVerification) {
-                EventLog.write(String(format: "trigger frame: face width %.3f, seated %@, looking %@, person %@",
-                                      s.faceWidth, "\(s.seated)", "\(s.looking)", "\(s.person)"))
+                let scale = FaceScale(ownerWidth: self.calibration.ownerWidth)
+                EventLog.write(String(format: "trigger frame: face width %.3f, seated %@, looking %@, person %@ (limits: seated %.3f, looking %.3f)",
+                                      s.faceWidth, "\(s.seated)", "\(s.looking)", "\(s.person)", scale.seated, scale.looking))
             }
             self.perform(actions)
         }
@@ -139,6 +147,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             case .stopCamera:
                 camera.stop()
                 SleepGuard.release()
+                saveCalibration()
             case .lockScreen:
                 System.lockScreen()
                 verifyLocked()
@@ -406,6 +415,50 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // Do not hang forever if the network is down.
         DispatchQueue.main.asyncAfter(deadline: .now() + 8) { sender.reply(toApplicationShouldTerminate: true) }
         return .terminateLater
+    }
+
+    // MARK: Face size per camera
+
+    /// While DeskGuard waits for the owner to leave, the face in front of the camera is theirs.
+    /// One sample every 2 s, so the learned size spans many sittings, not one.
+    private func learnFaceSize(_ s: FrameSample) {
+        let id = camera.deviceID
+        guard !id.isEmpty else { return }
+        if id != calibrationCameraID { loadCalibration(for: id) }
+        guard core.mode == .waitingForLeave, !core.screenLocked, s.faceWidth > 0,
+              Date().timeIntervalSince(lastCalibrationSample) >= 2 else { return }
+        lastCalibrationSample = Date()
+        let before = calibration.ownerWidth
+        calibration.add(s.faceWidth)
+        unsavedCalibration += 1
+        if unsavedCalibration >= 15 { saveCalibration() }
+        if calibration.ownerWidth != before { applyFaceScale(changedFrom: before) }
+    }
+
+    private func loadCalibration(for id: String) {
+        saveCalibration()
+        calibrationCameraID = id
+        let all = UserDefaults.standard.dictionary(forKey: Self.calibrationKey) as? [String: [Double]] ?? [:]
+        calibration = FaceCalibration(widths: all[id] ?? [])
+        applyFaceScale(changedFrom: nil)
+    }
+
+    private func saveCalibration() {
+        guard !calibrationCameraID.isEmpty, unsavedCalibration > 0 else { return }
+        var all = UserDefaults.standard.dictionary(forKey: Self.calibrationKey) as? [String: [Double]] ?? [:]
+        all[calibrationCameraID] = calibration.widths
+        UserDefaults.standard.set(all, forKey: Self.calibrationKey)
+        unsavedCalibration = 0
+    }
+
+    private func applyFaceScale(changedFrom old: Double?) {
+        let scale = FaceScale(ownerWidth: calibration.ownerWidth)
+        camera.setFaceScale(scale)
+        // Log when it is first learned or moves noticeably, not on every sample.
+        if let w = calibration.ownerWidth, old == nil || abs(w - old!) >= 0.01 {
+            EventLog.write(String(format: "face size on %@: owner %.3f, limits seated %.3f, looking %.3f, at desk %.3f",
+                                  camera.deviceName, w, scale.seated, scale.looking, scale.present))
+        }
     }
 
     @objc private func systemDidWake() {

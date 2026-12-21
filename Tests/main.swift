@@ -341,8 +341,81 @@ scenario("typing at the lock screen with no face visible: alert after grace") {
     check(g.tick(idle: 0.1, now: t, config: testConfig()).isEmpty, "input starts the timer")
     let (a1, _) = feed(&g, empty, count: 20, from: t)   // camera sees nobody
     check(a1.isEmpty, "inside grace: \(a1)")
-    let fire = g.tick(idle: 7, now: t.addingTimeInterval(10.5), config: testConfig())
+    // Ticks every 0.5 s (a longer gap means the Mac slept). Last key 3 s after the first one.
+    var fire: [GuardAction] = []
+    for i in 1...21 {
+        let at = t.addingTimeInterval(Double(i) * 0.5)
+        fire += g.tick(idle: max(0, Double(i) * 0.5 - 3), now: at, config: testConfig())
+    }
     check(fire == [.alert(.personAtLockScreen)], "got \(fire)")
+}
+
+/// Ticks every 0.5 s from `from` for `seconds`, with the idle counter starting at `idle`.
+@discardableResult
+func ticks(_ g: inout GuardCore, from: Date, seconds: Double, idle: Double, config: GuardConfig = testConfig()) -> ([GuardAction], Date) {
+    var out: [GuardAction] = []
+    var t = from
+    var i = idle
+    while t < from.addingTimeInterval(seconds) {
+        out += g.tick(idle: i, now: t, config: config)
+        t = t.addingTimeInterval(0.5); i += 0.5
+    }
+    return (out, t)
+}
+
+scenario("lid closed while locked: no lock-screen alerts on DarkWakes overnight") {
+    // 21 Dec: lid closed at the lock screen, then a personAtLockScreen push at every DarkWake.
+    var g = GuardCore()
+    _ = g.screenDidLock(config: testConfig())
+    var (out, t) = ticks(&g, from: t0, seconds: 2, idle: 600)
+    out += g.tick(idle: 0, now: t, config: testConfig())             // closing the lid: one HID event
+    t = t.addingTimeInterval(0.5)
+    out += g.tick(idle: 0.5, now: t, config: testConfig())
+    for _ in 0..<30 {                                                 // asleep 3-20 min, awake ~10 s
+        t = t.addingTimeInterval(Double.random(in: 180...1200))
+        let (a, end) = ticks(&g, from: t, seconds: 10, idle: Double.random(in: 0...2))
+        out += a; t = end
+    }
+    check(out.isEmpty, "no alerts while the lid is closed: \(out)")
+}
+
+scenario("lock screen: one stray input with nobody there does not alert") {
+    var g = GuardCore()
+    _ = g.screenDidLock(config: testConfig())
+    var (out, t) = ticks(&g, from: t0, seconds: 2, idle: 600)
+    out += g.tick(idle: 0, now: t, config: testConfig())
+    let (a, _) = ticks(&g, from: t.addingTimeInterval(0.5), seconds: 60, idle: 0.5)
+    out += a
+    check(out.isEmpty, "a single event then silence: \(out)")
+}
+
+scenario("lock screen: a missed frame or two does not restart the person timer") {
+    var g = GuardCore()
+    _ = g.screenDidLock(config: testConfig())
+    var out: [GuardAction] = []
+    var t = t0
+    for i in 0..<36 {                                                 // ~12 s, every 4th frame missed
+        out += g.sample(i % 4 == 3 ? empty : person, now: t, config: testConfig())
+        t = t.addingTimeInterval(0.33)
+    }
+    check(out == [.alert(.personAtLockScreen)], "flickering detection still alerts: \(out)")
+}
+
+scenario("lock screen: someone who leaves for a few seconds starts the grace again") {
+    var g = GuardCore()
+    _ = g.screenDidLock(config: testConfig())
+    let (a1, t1) = feed(&g, person, count: 24, from: t0)              // 8 s
+    let (a2, t2) = feed(&g, empty, count: 10, from: t1)               // 3.3 s gone
+    let (a3, _) = feed(&g, person, count: 24, from: t2)               // 8 s
+    check((a1 + a2 + a3).isEmpty, "two short visits under grace: \(a1 + a2 + a3)")
+}
+
+scenario("lid closed while verifying: still locks on timeout after waking") {
+    var (g, t) = watchingCore()
+    (_, t) = feed(&g, person, count: 8, from: t)
+    check(g.mode == .verifying, "verifying")
+    let a = g.tick(idle: 0, now: t.addingTimeInterval(600), config: testConfig())
+    check(a == failed, "got \(a)")
 }
 
 scenario("owner types password at lock screen and unlocks in grace: no alert") {
@@ -518,6 +591,65 @@ scenario("seated, gone 1 s at slow analysis, seated again: 2 s timer restarts") 
     (a, t) = feedEvery(&g, empty, count: 1, from: t, step: 1.0); acts += a          // 1 s gap
     (a, t) = feedEvery(&g, person, count: 4, from: t, step: 1.0 / 3); acts += a     // 1.3 s
     check(acts.isEmpty, "got \(acts)")
+}
+
+scenario("face size: limits follow the owner's face on this camera, never below the minimums") {
+    let none = FaceScale()
+    check(none.seated == 0.10 && none.looking == 0.08 && none.present == 0.10, "unknown camera: fixed limits")
+    var c = FaceCalibration()
+    for _ in 0..<29 { c.add(0.16) }
+    check(c.ownerWidth == nil, "needs 30 samples first")
+    c.add(0.16)
+    check(c.ownerWidth == 0.16, "median \(String(describing: c.ownerWidth))")
+    let s = FaceScale(ownerWidth: c.ownerWidth)
+    // 21 Dec log: alarms at 0.093 (staring) and 0.105-0.109 (seated) ended unverified on a camera
+    // where the owner measures 0.15-0.18. Those are now too small; the owner leaning back is not.
+    check(0.109 < s.seated && 0.093 < s.looking, "people further back no longer count")
+    check(0.14 > s.seated && 0.14 > s.present, "owner leaning back still counts")
+    let wide = FaceScale(ownerWidth: 0.11)
+    check(wide.seated == 0.10 && wide.looking == 0.08, "wide-angle camera: never below the minimums")
+}
+
+scenario("face size: a few strangers barely move it; junk and planted values are bounded") {
+    var c = FaceCalibration()
+    for _ in 0..<60 { c.add(0.16) }
+    for _ in 0..<20 { c.add(0.105) }
+    check(c.ownerWidth == 0.16, "median holds: \(String(describing: c.ownerWidth))")
+    var j = FaceCalibration()
+    for _ in 0..<40 { j.add(0.05); j.add(0.9) }
+    check(j.ownerWidth == nil, "too small or impossible widths ignored")
+    let planted = FaceCalibration(widths: Array(repeating: 0.6, count: 300))
+    check(FaceScale(ownerWidth: planted.ownerWidth).seated <= 0.30 * 0.75 + 1e-9, "capped")
+    check(FaceCalibration(widths: Array(repeating: 0.15, count: 1000)).widths.count == 300, "bounded")
+}
+
+scenario("someone sits down and types after the owner left, before it starts watching: alert") {
+    var g = GuardCore()
+    let cfg = testConfig()
+    var t = t0
+    _ = g.tick(idle: 130, now: t, config: cfg)                     // auto-armed
+    var acts: [GuardAction] = []
+    for i in 1...22 {                                               // desk empty 11 s, ticks every 0.5 s
+        t = t.addingTimeInterval(0.5)
+        acts += g.sample(empty, now: t, config: cfg)
+        acts += g.tick(idle: 130 + Double(i) * 0.5, now: t, config: cfg)
+    }
+    acts += g.tick(idle: 0.1, now: t.addingTimeInterval(0.5), config: cfg)
+    check(acts == started(.keyboardUsed) && g.mode == .verifying, "got \(acts), mode \(g.mode)")
+}
+
+scenario("owner looks away briefly after auto-arm, then types: disarms quietly as before") {
+    var g = GuardCore()
+    let cfg = testConfig()
+    var t = t0
+    _ = g.tick(idle: 130, now: t, config: cfg)
+    for i in 1...14 {                                               // 2 s seated, then out of view 5 s
+        t = t.addingTimeInterval(0.5)
+        _ = g.sample(i <= 4 ? person : empty, now: t, config: cfg)
+        _ = g.tick(idle: 130 + Double(i) * 0.5, now: t, config: cfg)
+    }
+    let a = g.tick(idle: 0.1, now: t.addingTimeInterval(0.5), config: cfg)
+    check(a == [.stopCamera] && g.mode == .disarmed, "got \(a)")
 }
 
 scenario("display turns off and a dark room goes black: not 'covered'; covering afterwards still is") {
