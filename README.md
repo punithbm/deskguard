@@ -68,7 +68,14 @@ the last minute, so you are in view), when DeskGuard starts, and before arming i
 changed since the last test. iPhone Continuity Camera is skipped because the phone moves with
 you. You can also pick a camera in Settings.
 
-Other apps (Zoom, FaceTime) can use the camera at the same time. If DeskGuard gets no picture
+Calls come first. While another app (Zoom, Meet, FaceTime) uses any camera, DeskGuard does not
+auto-arm and does not test cameras. It never opens a camera that is already in use, because that
+freezes the other app's picture for a few seconds: if you arm by hand or lock the screen during a
+call, it starts using that camera when the call ends. An app that keeps a camera on all day
+therefore keeps auto-arm off; the menu says so. A call that starts while DeskGuard is already
+watching shares the camera without a glitch.
+
+If DeskGuard gets no picture
 within 30 s of arming (camera permission off, or a camera that will not open), it sends one
 "Camera unavailable" alert and watches the keyboard and trackpad only: any use asks for Touch
 ID and locks without it. Normal watching resumes when the camera comes back.

@@ -32,6 +32,10 @@ enum Cameras {
             ?? devices.first
     }
 
+    /// Some process is using one of the cameras (any of them, the iPhone included). Only means
+    /// "another app" while DeskGuard itself is not capturing.
+    static func anyInUse() -> Bool { all().contains { CameraUse.isRunningSomewhere($0.uniqueID) } }
+
     struct ProbeResult {
         let id: String
         let name: String

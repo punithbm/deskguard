@@ -38,6 +38,7 @@ are bash (`BASH_SOURCE` is used); run them with bash, not by sourcing them in zs
 | `Sources/DeskGuard/AppDelegate.swift` | Performs `GuardAction`s: camera, lock, alerts, speech, verification cover, menu bar. |
 | `Sources/DeskGuard/CameraMonitor.swift` | Capture and per-frame analysis (`FrameSample`: person, seated, looking, present, blocked, faceWidth). |
 | `Sources/DeskGuard/Cameras.swift` | Camera discovery, fallback order, "best view" probe. |
+| `Sources/DeskGuard/CameraUse.swift` | Is any process capturing from a camera (CoreMediaIO; does not open it). |
 | `Sources/DeskGuard/Verification.swift` | Full-screen cover + LocalAuthentication prompt. |
 | `Sources/DeskGuard/Notifier.swift` | ntfy / Slack delivery, retries, no redirects. |
 | `Sources/DeskGuard/Settings.swift` | UserDefaults (non-secret) + Keychain (secrets), settings window. |
@@ -76,6 +77,13 @@ No camera frame within 30 s of arming switches to keyboard-only watching (`keybo
 `.cameraUnavailable` alert); the first frame that arrives ends it. `cameraLost` is ignored in that
 mode, since retries failing is expected there. Frames that stop after arriving (no error, no
 disconnect) for 20 s while armed and unlocked do the same, and restart the camera (`.restartCamera`).
+
+Other apps' calls: opening a camera another process is using freezes its picture for 2-3 s
+(measured with `--sharetest`); joining after DeskGuard, or DeskGuard closing, does not. So every
+capture goes through `AppDelegate.startCapture()`, which waits while the camera is in use, and
+auto-arm and camera probes wait while any camera is. `cameraInUseElsewhere` holds `disarmed` and
+`waitingForLeave` only; while `watching` a camera taken by another app must still end in
+`keyboardOnly`, or any process could switch watching off by opening the camera.
 
 While waiting for the owner to leave, typing after the desk has been empty for 10 s
 (`arrivedSeconds`) is someone who sat down after the owner left: it alerts like typing while watching.
@@ -139,7 +147,7 @@ These are security properties. A change that weakens one needs an explicit reaso
 - **Detection change** (`CameraMonitor.analyse`): verify on real hardware with
   `SELFTEST=1 ./build.sh` and `open -n build/DeskGuard.app --args --selftest --out <file>
   [--seconds n]`. It uses the app's saved camera and reports detection counts, face widths and
-  what counted as "present". Add `--replay --nosnap` to run the recorded frames through `GuardCore` (armed, lock screen, waiting to arm) with the learned face-size limits and report what would fire (walk past or sit far away during it). Add `--probe` for camera ranking, `--verifytest` for the cover and
+  what counted as "present". Add `--replay --nosnap` to run the recorded frames through `GuardCore` (armed, lock screen, waiting to arm) with the learned face-size limits and report what would fire (walk past or sit far away during it). Add `--sharetest` to check that DeskGuard does not disturb another app's capture (see `SelfTest.shareTest`), `--probe` for camera ranking, `--verifytest` for the cover and
   Touch ID prompt (no lock, nothing sent).
 - **UI that covers the screen:** the cover's window level must stay below the Touch ID prompt
   (coreautha draws at layer 1000; the cover uses 999). Check with `--verifytest`.

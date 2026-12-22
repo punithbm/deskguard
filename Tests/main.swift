@@ -739,5 +739,52 @@ scenario("camera working: no 'unavailable' alert") {
     check(acts.isEmpty && g.mode == .waitingForLeave && !g.keyboardOnly, "got \(acts)")
 }
 
+func busyConfig() -> GuardConfig { var c = testConfig(); c.cameraInUseElsewhere = true; return c }
+
+scenario("on a call: idle does not arm; it arms once the call ends") {
+    var g = GuardCore()
+    var acts: [GuardAction] = []
+    for i in 0..<600 { acts += g.tick(idle: 130 + Double(i) * 0.5, now: t0.addingTimeInterval(Double(i) * 0.5), config: busyConfig()) }
+    check(acts.isEmpty && g.mode == .disarmed, "got \(acts)")
+    let a = g.tick(idle: 431, now: t0.addingTimeInterval(300.5), config: testConfig())
+    check(a == [.startCamera] && g.mode == .waitingForLeave, "after the call: \(a)")
+}
+
+scenario("armed by hand on a call: no 'unavailable' alert, no check when typing, watches after it") {
+    var g = GuardCore()
+    _ = g.tick(idle: 5, now: t0, config: busyConfig())
+    var acts = g.arm(byIdle: false, config: busyConfig())
+    check(acts == [.startCamera], "armed: \(acts)")
+    acts = []
+    var t = t0
+    for i in 1..<240 {
+        t = t0.addingTimeInterval(Double(i) * 0.5)
+        acts += g.tick(idle: Double(i % 20), now: t, config: busyConfig())   // typing now and then
+    }
+    check(acts.isEmpty && g.mode == .waitingForLeave && !g.keyboardOnly, "during the call: \(acts)")
+    let (b, t2) = feed(&g, empty, count: 48, from: t)
+    check(b.isEmpty && g.mode == .watching, "watching after the call: \(b)")
+    let (c, _) = feed(&g, person, count: 8, from: t2)
+    check(c == started(.personSat), "still catches someone sitting: \(c)")
+}
+
+scenario("camera taken by another app while watching: keyboard-only fallback, not a way to switch it off") {
+    var (g, t) = watchingCore()
+    var acts: [GuardAction] = []
+    for i in 0..<50 { t = t.addingTimeInterval(0.5); acts += g.tick(idle: 100 + Double(i) * 0.5, now: t, config: busyConfig()) }
+    check(acts == [.alert(.cameraUnavailable), .restartCamera] && g.keyboardOnly, "got \(acts)")
+    let a = g.tick(idle: 0, now: t.addingTimeInterval(0.5), config: busyConfig())
+    check(a == started(.keyboardUsed), "typing asks to verify: \(a)")
+}
+
+scenario("locked during a call: typing at the lock screen still alerts") {
+    var g = GuardCore()
+    _ = g.tick(idle: 50, now: t0, config: busyConfig())
+    check(g.screenDidLock(config: busyConfig()) == [.startCamera], "lock watch starts")
+    var acts: [GuardAction] = []
+    for i in 1..<30 { acts += g.tick(idle: Double(i % 2), now: t0.addingTimeInterval(Double(i) * 0.5), config: busyConfig()) }
+    check(acts == [.alert(.personAtLockScreen)], "got \(acts)")
+}
+
 print("\n\(passed) checks passed, \(failures) failed")
 exit(failures == 0 ? 0 : 1)

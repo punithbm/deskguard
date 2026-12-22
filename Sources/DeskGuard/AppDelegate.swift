@@ -49,7 +49,61 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             inputTriggers: settings.inputTriggers,
             detectBlockedCamera: settings.detectBlockedCamera,
             cameraAuthorized: CameraMonitor.authorized,
-            alternateCameras: spareCameraCount)
+            alternateCameras: spareCameraCount,
+            cameraInUseElsewhere: cameraDeferred || callHoldsArming)
+    }
+
+    // MARK: Sharing the camera with other apps
+
+    /// DeskGuard has asked for the camera (main thread).
+    private var capturing = false
+    /// DeskGuard wants the camera but another app is using it; it opens once that app is done.
+    private var cameraDeferred = false
+    /// Idle long enough to arm, but another app is using a camera: a call, not an empty desk.
+    private var callHoldsArming = false {
+        didSet {
+            guard oldValue != callHoldsArming else { return }
+            EventLog.write(callHoldsArming ? "not arming: another app is using a camera" : "arming no longer held by a camera in use")
+            refreshIcon()
+        }
+    }
+    private var lastCameraUseCheck = Date.distantPast
+
+    /// Every capture goes through here: opening a camera another app is using freezes that app's
+    /// picture for 2-3 s, so wait for it instead. Sharing is harmless the other way round, so a
+    /// call that starts while DeskGuard is capturing needs nothing.
+    private func startCapture() {
+        if !capturing, let cam = Cameras.resolve(preferredID: camera.preferredDeviceID),
+           CameraUse.isRunningSomewhere(cam.uniqueID) {
+            if !cameraDeferred { EventLog.write("\(cam.localizedName) is in use by another app; waiting for it") }
+            cameraDeferred = true
+            return
+        }
+        if cameraDeferred { EventLog.write("camera is free; starting it") }
+        cameraDeferred = false
+        capturing = true
+        camera.start()
+    }
+
+    private func stopCapture() {
+        cameraDeferred = false
+        capturing = false
+        camera.stop()
+    }
+
+    /// Asks who uses the cameras only when the answer matters, at most every 2 s.
+    private func checkCameraUse(idle: TimeInterval) {
+        let aboutToArm = core.mode == .disarmed && !capturing && !choosingCamera
+            && settings.autoArmOnIdle && idle >= Double(settings.idleMinutes * 60)
+        if !aboutToArm { callHoldsArming = false }
+        guard aboutToArm || cameraDeferred else {
+            lastCameraUseCheck = .distantPast   // the first check before arming is never skipped
+            return
+        }
+        guard Date().timeIntervalSince(lastCameraUseCheck) >= 2 else { return }
+        lastCameraUseCheck = Date()
+        if cameraDeferred { startCapture() }
+        if aboutToArm { callHoldsArming = Cameras.anyInUse() }
     }
 
     // MARK: Lifecycle
@@ -117,6 +171,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         timer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
             guard let self else { return }
             let idle = System.idleSeconds()
+            self.checkCameraUse(idle: idle)
             // About to auto-arm with a changed set of cameras: pick the best one first.
             if self.core.mode == .disarmed, self.settings.autoArmOnIdle,
                idle >= self.config.idleSeconds, self.probeIfCamerasChanged(requireActive: false) { return }
@@ -142,10 +197,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 camera.preferredDeviceID = effectiveCameraID()
                 triedCameraIDs = []
                 if let id = Cameras.resolve(preferredID: camera.preferredDeviceID)?.uniqueID { triedCameraIDs.insert(id) }
-                camera.start()
+                startCapture()
                 SleepGuard.hold()      // stay awake (network up) while watching
             case .stopCamera:
-                camera.stop()
+                stopCapture()
                 SleepGuard.release()
                 saveCalibration()
             case .lockScreen:
@@ -155,16 +210,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 if let next = untriedCameras().first {
                     EventLog.write("camera covered; switching to \(next.localizedName)")
                     triedCameraIDs.insert(next.uniqueID)
-                    camera.stop()
+                    stopCapture()
                     camera.preferredDeviceID = next.uniqueID
-                    camera.start()
+                    startCapture()
                 }
             case .restartCamera:
                 EventLog.write("camera stopped sending frames; restarting it")
-                camera.stop()
+                stopCapture()
                 DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
                     guard let self, self.core.cameraOn else { return }
-                    self.camera.start()
+                    self.startCapture()
                 }
             case .startVerification:
                 let photo = settings.sendPhotos && actions.contains { if case .alert(let k) = $0 { return k.withPhoto } else { return false } }
@@ -257,11 +312,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // Try to get the camera back, at most once every 10 s.
         if core.cameraOn, Date().timeIntervalSince(lastCameraRestart) > 10 {
             lastCameraRestart = Date()
-            camera.stop()
+            stopCapture()
             core.cameraRestarted()
             DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
                 guard let self, self.core.cameraOn else { return }
-                self.camera.start()
+                self.startCapture()
             }
         }
         if core.mode == .watching {
@@ -281,7 +336,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             guard let self else { return }
             guard ok else { self.showCameraDenied(); return }
             // You just clicked, so you are at the desk: the right moment to pick the best camera.
-            if self.needsCameraProbe() {
+            if self.needsCameraProbe(), !Cameras.anyInUse() {
                 self.chooseBestCamera { _ in self.perform(self.core.arm(byIdle: false, config: self.config)) }
             } else {
                 self.perform(self.core.arm(byIdle: false, config: self.config))
@@ -303,6 +358,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if choosingCamera { return true }
         guard core.mode == .disarmed, CameraMonitor.authorized, needsCameraProbe() else { return false }
         if requireActive && System.idleSeconds() > 60 { return false }
+        guard !Cameras.anyInUse() else { return false }   // on a call: probe later, before arming
         let key = Cameras.candidateSetKey()
         guard !autoProbedKeys.contains(key) else { return false }
         autoProbedKeys.insert(key)
@@ -492,9 +548,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func systemDidWake() {
         guard core.cameraOn else { return }
-        camera.stop()
+        stopCapture()
         core.cameraRestarted()
-        camera.start()
+        // Let DeskGuard's own capture end first, or it looks like another app using the camera.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
+            guard let self, self.core.cameraOn else { return }
+            self.startCapture()
+        }
     }
 
     // MARK: Menu bar
@@ -503,6 +563,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let auth = AVCaptureDevice.authorizationStatus(for: .video)
         if auth == .denied || auth == .restricted { return "Camera access denied" }
         if choosingCamera { return "Choosing the best camera…" }
+        if cameraDeferred { return "Waiting: another app is using the camera" }
+        if callHoldsArming { return "Not arming: another app is using a camera" }
         switch core.mode {
         case .disarmed: return core.cameraOn ? "Watching the lock screen" : "Disarmed"
         case .waitingForLeave:
@@ -599,11 +661,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 return
             }
             let wasOn = self.core.cameraOn
-            if !wasOn { self.camera.start() }
+            if !wasOn {
+                self.camera.preferredDeviceID = self.effectiveCameraID()
+                self.startCapture()
+                if self.cameraDeferred {
+                    self.stopCapture()
+                    Notifier.send(title: title, message: message + " (no photo: another app is using the camera)", image: nil) { [weak self] s in
+                        self?.lastAlertStatus = s
+                    }
+                    return
+                }
+            }
             // Give auto-exposure time to settle when the camera was off.
             DispatchQueue.main.asyncAfter(deadline: .now() + (wasOn ? 0 : 2.5)) {
                 self.camera.snapshot { jpeg in
-                    if !wasOn && !self.core.cameraOn { self.camera.stop() }
+                    if !wasOn && !self.core.cameraOn { self.stopCapture() }
                     let jpeg = self.settings.sendPhotos ? jpeg : nil   // turned off while warming up
                     Notifier.send(title: title, message: message, image: jpeg) { [weak self] s in
                         self?.lastAlertStatus = s
@@ -633,6 +705,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     guard let self else { return }
                     CameraMonitor.requestAccess { ok in
                         guard ok else { done("No camera access"); return }
+                        guard self.capturing || !Cameras.anyInUse() else {
+                            done("Another app is using a camera. Try again when it is done.")
+                            return
+                        }
                         self.chooseBestCamera(done)
                     }
                 })

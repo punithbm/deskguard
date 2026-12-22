@@ -73,6 +73,7 @@ final class SelfTest {
                 }
                 return
             }
+            if CommandLine.arguments.contains("--sharetest") { self.shareTest(); return }
             // Use the same camera as the app (its saved automatic or manual choice).
             let d = UserDefaults.standard
             let manual = d.string(forKey: "cameraID") ?? ""
@@ -94,6 +95,54 @@ final class SelfTest {
             self.camera.onError = { self.log("camera error: \($0)") }
             self.camera.start()
             DispatchQueue.main.asyncAfter(deadline: .now() + self.seconds) { self.analyse() }
+        }
+    }
+
+    // MARK: Sharing the camera with other apps
+
+    private let callSession = AVCaptureSession()
+    private let callFrames = FrameCounter()
+
+    /// `--sharetest` logs once a second who uses the camera. Run two copies with separate --out:
+    /// one adding `--ascall` (30 fps like a video call), one adding `--guard` (DeskGuard's own
+    /// capture), and compare the call's fps with and without the guard. Saves no frames.
+    private func shareTest() {
+        let d = UserDefaults.standard
+        let manual = d.string(forKey: "cameraID") ?? ""
+        camera.preferredDeviceID = manual.isEmpty ? d.string(forKey: "autoCameraID") : manual
+        // `--camera <part of the name>` tests another camera than the saved one.
+        if let i = CommandLine.arguments.firstIndex(of: "--camera"), i + 1 < CommandLine.arguments.count,
+           let c = Cameras.all().first(where: { $0.localizedName.contains(CommandLine.arguments[i + 1]) }) {
+            camera.preferredDeviceID = c.uniqueID
+        }
+        guard let device = Cameras.resolve(preferredID: camera.preferredDeviceID) else { log("no camera"); finish(); return }
+        log("camera: \(device.localizedName)")
+        var guardFrames = 0
+        if CommandLine.arguments.contains("--guard") {
+            camera.onSample = { _ in guardFrames += 1 }
+            camera.onError = { self.log("camera error: \($0)") }
+            camera.start()
+        }
+        if CommandLine.arguments.contains("--ascall"), let input = try? AVCaptureDeviceInput(device: device) {
+            callSession.sessionPreset = .high
+            callSession.addInput(input)
+            let out = AVCaptureVideoDataOutput()
+            out.setSampleBufferDelegate(callFrames, queue: .main)
+            callSession.addOutput(out)
+            callSession.startRunning()
+        }
+        let end = Date().addingTimeInterval(seconds)
+        let fmt = DateFormatter()
+        fmt.dateFormat = "HH:mm:ss"
+        Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { t in
+            self.log("\(fmt.string(from: Date())) call fps \(self.callFrames.count) \(self.callFrames.size), guard samples \(guardFrames), other app \(device.isInUseByAnotherApplication), running somewhere \(CameraUse.isRunningSomewhere(device.uniqueID))")
+            self.callFrames.count = 0
+            guardFrames = 0
+            guard Date() >= end else { return }
+            t.invalidate()
+            self.callSession.stopRunning()
+            self.camera.stop()
+            self.finish()
         }
     }
 
@@ -208,6 +257,15 @@ final class SelfTest {
     private func finish() {
         log("DONE")
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { NSApp.terminate(nil) }
+    }
+}
+
+private final class FrameCounter: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
+    var count = 0
+    var size = ""
+    func captureOutput(_ output: AVCaptureOutput, didOutput sampleBuffer: CMSampleBuffer, from connection: AVCaptureConnection) {
+        count += 1
+        if let pb = CMSampleBufferGetImageBuffer(sampleBuffer) { size = "\(CVPixelBufferGetWidth(pb))x\(CVPixelBufferGetHeight(pb))" }
     }
 }
 #endif

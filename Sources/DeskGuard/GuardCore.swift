@@ -82,6 +82,10 @@ struct GuardConfig {
     var cameraAuthorized = true
     /// Other cameras (not the iPhone) not yet tried in this arming; covering one switches to the next.
     var alternateCameras = 0
+    /// Another app (a video call) has the camera, so DeskGuard is keeping its own capture closed:
+    /// opening a camera that is already in use freezes the other app's picture for 2-3 s.
+    /// Always false while DeskGuard is capturing.
+    var cameraInUseElsewhere = false
 }
 
 enum AlertKind: Equatable {
@@ -310,6 +314,14 @@ struct GuardCore {
         lastIdle = idle
         lastTickAt = now
         if cameraOn, cameraStartedAt == nil { cameraStartedAt = now }
+        // Armed during a call: wait for the camera instead of reporting it unavailable and asking
+        // the owner to verify in the middle of the call. Not while watching: there a camera taken
+        // by another app must still end in the keyboard-only fallback below.
+        if mode == .waitingForLeave, !screenLocked, config.cameraInUseElsewhere {
+            cameraStartedAt = now
+            if lastFrameAt != nil { lastFrameAt = now }
+            noPersonSince = nil
+        }
 
         // No camera picture long after arming: don't sit waiting for a picture that never comes.
         if mode == .waitingForLeave, !screenLocked, !frameSinceStart, let started = cameraStartedAt,
@@ -364,7 +376,8 @@ struct GuardCore {
 
         switch mode {
         case .disarmed:
-            if config.autoArmOnIdle && idle >= config.idleSeconds { return arm(byIdle: true, config: config) }
+            // On a video call the owner is there without typing: wait until the call ends.
+            if config.autoArmOnIdle && idle >= config.idleSeconds && !config.cameraInUseElsewhere { return arm(byIdle: true, config: config) }
         case .waitingForLeave:
             // The desk has been empty a while and someone types: they sat down after the owner
             // left, before the 15 s were up. Treat it like typing while watching.
